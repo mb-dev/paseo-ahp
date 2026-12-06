@@ -1,0 +1,15 @@
+{
+  "id": "paseo-ahp",
+  "name": "WebSocket AHP",
+  "requirements": {
+    "paseo": ">=0.19.2"
+  },
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts"
+    ]
+  ]
+}
