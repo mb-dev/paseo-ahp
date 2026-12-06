@@ -1,16 +1,47 @@
 # paseo-ahp
 
-A standalone WebSocket Agent Host Protocol provider for Paseo. The plugin uses Microsoft’s AHP client and negotiates a protocol version with the configured server. Pi AHP is the first tested host.
+Connect [Paseo](https://github.com/getpaseo/paseo) to an [Agent Host Protocol](https://github.com/microsoft/agent-host-protocol) server over WebSocket. Open an existing named session in Paseo, read its history, and continue the conversation. The AHP host keeps the transcript and supplies the default model.
 
-## Local setup
+The provider uses Microsoft’s AHP client. Session discovery and resume have been tested with [Pi AHP](https://github.com/Qusic/pi-ahp).
 
-1. Start an AHP host and copy its WebSocket URL.
-2. Set `PASEO_AHP_URL` in the Paseo daemon environment, or create `~/.paseo/ahp.json` containing `{"url":"ws://127.0.0.1:PORT/?token=TOKEN"}` and restrict its permissions with `chmod 600 ~/.paseo/ahp.json`. For a custom daemon home, set `PASEO_HOME`. The environment URL takes precedence.
-3. Run `npm ci` in the plugin checkout to install its locked dependencies. In Paseo 0.19.2 or later, enable plugins under **Settings → Plugins**, then run `paseo plugin install ~/workspace/paseo-ahp`. Paseo compiles the TypeScript server entry on installation.
-4. Select **Agent Host Protocol**. Choose an existing host session to resume it, or explicitly start a new one. Session handles belong to this provider and identify the endpoint by origin and path. Keep those stable across restarts. Paseo records created by another provider retain their original provider identity.
+## Install
 
-See [the overview](OVERVIEW.md) for supported operations. The provider assumes the daemon and host agree on file paths. The host supplies model defaults.
+Use Paseo 0.19.2 or later. On the machine running the Paseo daemon, enable **Settings → Plugins**, then install the provider from GitHub.
+
+```sh
+paseo plugin install https://github.com/mb-dev/paseo-ahp.git
+```
+
+Start an AHP host and copy its WebSocket endpoint. Put the URL in `~/.paseo/ahp.json`, replacing the example port and token with the values from your host.
+
+```json
+{
+  "url": "ws://127.0.0.1:8080/?token=YOUR_HOST_TOKEN"
+}
+```
+
+If the URL contains a token, restrict access with `chmod 600 ~/.paseo/ahp.json`. For a custom Paseo home, place the file in `$PASEO_HOME`. You can also set `PASEO_AHP_URL` in the daemon’s environment. It takes precedence over the file.
+
+## Resume a session
+
+Select **Agent Host Protocol** in Paseo and choose a session by name. For example, choosing `3d-printing` opens that session’s default chat and replays its history. On subsequent opens, the provider uses the host’s session URI. Keep the endpoint’s origin and path stable across restarts. Rotating a query-string token preserves the saved handle.
+
+The provider lists sessions with file working directories and assumes the daemon and host agree on those paths. It supports text prompts, streamed text and reasoning, basic tool status, and interrupt requests. Interactive tool approvals, attachments, and switching chats within a session require the host’s own client.
 
 ## Development
 
-Run `npm ci`, `npm run typecheck`, then `npm test` with Node 24 or newer. Set `PI_AHP_BIN` to the absolute path of a pi-ahp executable to include the integration test. It starts a disposable loopback host with a temporary Pi home.
+Use Node.js 24 or newer. From the checkout, run:
+
+```sh
+npm ci
+npm run typecheck
+npm test
+```
+
+To exercise discovery and resume against a real Pi AHP server, set `PI_AHP_BIN` to the absolute path of its executable. The integration test starts a temporary loopback host, resumes one named transcript twice, and checks that the host still lists a single session.
+
+```sh
+PI_AHP_BIN="$(command -v pi-ahp)" npm test
+```
+
+To load the checkout into Paseo, run `paseo plugin install "$PWD"` after `npm ci`.
