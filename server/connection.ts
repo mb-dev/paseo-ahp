@@ -5,6 +5,7 @@ import type {
   ProviderEvent,
   ProviderModel,
   ProviderInput,
+  ProviderPersistence,
   ProviderSessionSummary,
 } from "@getpaseo/plugin/server/provider";
 import {
@@ -15,19 +16,26 @@ import {
   type ActiveTurn,
   type ChatAction,
   type ChatState,
-  type SessionState,
   type Turn,
 } from "@microsoft/agent-host-protocol";
 import {
   AhpClient,
   type Subscription,
 } from "@microsoft/agent-host-protocol/client";
+import { readSession } from "./title.ts";
 import { dial } from "./transport.ts";
 import { readModels } from "./models.ts";
 import { makeMessage } from "./prompt.ts";
 import { pendingPermissions } from "./permissions.ts";
 import { readSessionInfo } from "./session-info.ts";
 import { timeline } from "./timeline.ts";
+// Wire shape introduced by the optional Paseo rename capability.
+type Rename = {
+  type: "session.rename";
+  requestId: string;
+  persistence: ProviderPersistence;
+  title: string;
+};
 type Open = Extract<ProviderInput, { type: "session.open" }>;
 type Emit = (event: ProviderEvent) => void;
 type Live = {
@@ -46,6 +54,7 @@ type Live = {
 const features = [
   "session.persistence",
   "session.list",
+  "session.rename",
   "session.configure",
   "prompt.message",
   "prompt.image",
@@ -58,7 +67,9 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function connection(
   url: URL,
   offered: readonly string[],
-): ProviderConnection {
+): Omit<ProviderConnection, "send"> & {
+  send(input: ProviderInput | Rename): Promise<void>;
+} {
   // Exclude credentials (including the query token) from persisted Paseo handles.
   const host = url.origin + url.pathname;
   // Paseo serializes this object to derive the session ID. Match existing opened handles.
@@ -316,8 +327,8 @@ export function connection(
               a.type === ActionType.ChatError
                 ? "failed"
                 : a.type === ActionType.ChatTurnCancelled
-                  ? "canceled"
-                  : "completed",
+                ? "canceled"
+                : "completed",
             ...(a.type === ActionType.ChatError
               ? { error: { message: a.part.error.message } }
               : {}),
@@ -354,23 +365,26 @@ export function connection(
       }
     }
   }
+  function resourceFor(handle: ProviderPersistence) {
+    const d = handle.data;
+    if (
+      handle.version !== 1 ||
+      !d ||
+      typeof d !== "object" ||
+      Array.isArray(d) ||
+      d.host !== host ||
+      typeof d.resource !== "string"
+    ) {
+      throw new Error("Invalid session handle for this AHP host");
+    }
+    return d.resource;
+  }
   async function open(input: Open) {
     if (sessions.has(input.sessionId))
       throw new Error("Paseo session is already connected");
-    let uri: string;
-    if (input.persistence) {
-      const d = input.persistence.data;
-      if (
-        input.persistence.version !== 1 ||
-        !d ||
-        typeof d !== "object" ||
-        Array.isArray(d) ||
-        d.host !== host ||
-        typeof d.resource !== "string"
-      )
-        throw new Error("Invalid session handle for this AHP host");
-      uri = d.resource;
-    } else uri = "ahp-session:/" + randomUUID();
+    const uri = input.persistence
+      ? resourceFor(input.persistence)
+      : "ahp-session:/" + randomUUID();
     const c = await acquire();
     try {
       if (!input.persistence)
@@ -378,9 +392,11 @@ export function connection(
           channel: uri,
           workingDirectories: [pathToFileURL(input.config.cwd).href],
         });
-      const info = await c.subscribe(uri);
-      const state = info.result.snapshot?.state as SessionState | undefined;
-      await info.subscription.close();
+      const title = input.persistence ? undefined : input.config.title?.trim();
+      let titleError: string | undefined;
+      const state = await readSession(c, uri, title, (error) => {
+        titleError = message(error);
+      });
       const channel = state?.defaultChat ?? state?.chats?.[0]?.resource;
       if (!channel) throw new Error("The AHP session did not advertise a chat");
       const { result, subscription } = await c.subscribe(channel);
@@ -431,6 +447,18 @@ export function connection(
         capabilities,
         persistence: persistenceFor(uri),
       });
+      if (titleError !== undefined) {
+        emit({
+          type: "session.notice",
+          sessionId: id,
+          notice: {
+            id: "initial-title",
+            severity: "warning",
+            title: "Could not set the AHP session title",
+            description: titleError,
+          },
+        });
+      }
       publishModels(id, live);
       syncPermissions(id, live);
       if (input.history === "replay")
@@ -451,8 +479,8 @@ export function connection(
               t.state === "cancelled"
                 ? "canceled"
                 : t.state === "error"
-                  ? "failed"
-                  : "completed",
+                ? "failed"
+                : "completed",
           });
         }
       if (chat.activeTurn) {
@@ -484,7 +512,7 @@ export function connection(
       listeners.add(f);
       return () => listeners.delete(f);
     },
-    async send(i) {
+    async send(i: ProviderInput | Rename) {
       try {
         if (i.type === "catalog") {
           const client = await acquire();
@@ -497,6 +525,21 @@ export function connection(
           } finally {
             await release(client);
           }
+          return;
+        }
+        if (i.type === "session.rename") {
+          if (!capabilities.includes("session.rename"))
+            throw new Error("Session rename was not negotiated");
+          const uri = resourceFor(i.persistence);
+          const title = i.title.trim();
+          if (!title) throw new Error("A session title is required");
+          const client = await acquire();
+          try {
+            await readSession(client, uri, title);
+          } finally {
+            await release(client);
+          }
+          emit({ type: "request.completed", requestId: i.requestId });
           return;
         }
         if (i.type === "sessions") return await list(i);
@@ -569,8 +612,7 @@ export function connection(
             )
           )
             throw new Error("Unsupported session configuration");
-          const nextId =
-            model === undefined ? live.model : (model ?? undefined);
+          const nextId = model === undefined ? live.model : model ?? undefined;
           const selected = live.models.find((m) => m.id === nextId);
           if (model && (!selected || selected.isSelectable === false))
             throw new Error("The AHP host does not offer the selected model");
@@ -585,7 +627,7 @@ export function connection(
               ? live.thinking && supports(live.thinking)
                 ? live.thinking
                 : selected?.defaultThinkingOptionId
-              : (thinkingOption ?? undefined);
+              : thinkingOption ?? undefined;
           live.model = nextId;
           live.thinking = nextThinking;
           publishModels(i.sessionId, live);
