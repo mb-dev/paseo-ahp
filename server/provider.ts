@@ -1,4 +1,5 @@
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import { dial } from "./transport.ts";
 import { endpoint } from "./endpoint.ts";
 import { connection } from "./connection.ts";
 export const provider: ProviderRegistration = {
@@ -7,7 +8,8 @@ export const provider: ProviderRegistration = {
   catalogRefresh: "on_demand",
   async status() {
     try {
-      await endpoint();
+      const client = await dial(await endpoint(), 5000);
+      await client.shutdown();
       return { available: true };
     } catch (e) {
       return {

@@ -4,4 +4,6 @@ Connect Paseo to an Agent Host Protocol server over WebSocket. The provider list
 
 Set the daemon’s `PASEO_AHP_URL` or put the endpoint in `ahp.json` in the Paseo home directory. Include the host’s connection token if required. Protect this file as a credential.
 
-This version supports text prompts, streamed text and reasoning, basic tool status, history replay, and interrupt requests. Use the host’s own client for interactive tool approvals, attachments, and switching between chats within a session.
+Choose a model and reasoning level from the host’s catalog. Send text or images, steer a running turn, inspect tool inputs and results, and answer host-issued confirmations. The provider sends prompts and attachments to the configured host and displays usage reported by that host.
+
+With Pi hosts advertising the session-info extension, Paseo also lists workspace slash commands and displays Pi’s context measurement. The host can report an unknown count after compaction.

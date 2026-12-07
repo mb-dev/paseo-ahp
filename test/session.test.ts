@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -47,6 +47,18 @@ test(
     const agentDir = join(dir, "agent");
     const native = join(agentDir, "sessions", "--fixture--");
     await mkdir(native, { recursive: true });
+    const extensions = join(agentDir, "extensions");
+    await mkdir(extensions, { recursive: true });
+    await writeFile(
+      join(extensions, "discovery.ts"),
+      `export default function(pi) {
+      pi.registerCommand("fixture-confirm", {description:"Ask for an explicit decision",handler:async (_args,ctx)=>{
+        const answer=await ctx.ui.confirm("Fixture approval","Continue this test?");
+        const fs=await import("node:fs/promises");
+        await fs.writeFile(${JSON.stringify(join(dir, "decision"))},String(answer));
+      }});
+    }`,
+    );
     const id = randomUUID(),
       timestamp = new Date().toISOString();
     const entries = [
@@ -83,6 +95,7 @@ test(
         env: {
           ...process.env,
           HOME: dir,
+          OPENAI_API_KEY: "unused-fixture-key",
           PI_AHP_DIR: join(dir, "host"),
           PI_CODING_AGENT_DIR: agentDir,
         },
@@ -108,6 +121,9 @@ test(
     }
     assert.ok(url, "host did not start");
     const c = connection(url, [
+      "permission",
+      "prompt.command",
+      "session.configure",
       "session.persistence",
       "session.list",
       "prompt.message",
@@ -124,6 +140,13 @@ test(
       assert.ok(event?.type === "sessions");
       return event.sessions;
     }
+    await c.send({ type: "catalog", requestId: "catalog" });
+    const catalog = received.at(-1);
+    assert.ok(catalog?.type === "catalog");
+    const model = catalog.catalog.models.find((m) =>
+      m.id.startsWith("openai/"),
+    );
+    assert.ok(model, "Expected an advertised model for the fixture credential");
     const rows = await discover();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].title, "3d-printing");
@@ -147,7 +170,10 @@ test(
       });
       assert.equal(received.at(-1)?.type, "session.ready");
       assert.equal(received[0].type, "session.opened");
-      assert.deepEqual(received[0].persistence, rows[0].persistence);
+      assert.equal(
+        JSON.stringify(received[0].persistence),
+        JSON.stringify(rows[0].persistence),
+      );
       assert.ok(
         received.some(
           (e) =>
@@ -156,6 +182,72 @@ test(
             e.item.text === "fixture history",
         ),
       );
+      const config = received.find((e) => e.type === "session.config");
+      assert.ok(config?.config.models.some((m) => m.id === model.id));
+      await c.send({
+        type: "session.configure",
+        sessionId,
+        requestId: "configure",
+        changes: { model: model.id },
+      });
+      assert.equal(received.at(-1)?.type, "request.completed");
+      assert.equal(
+        received.findLast((e) => e.type === "session.config")?.config.model,
+        model.id,
+      );
+      const commands = received.find((e) => e.type === "session.commands");
+      if (process.env.PI_AHP_EXPECT_DISCOVERY) {
+        assert.ok(commands?.commands.some((c) => c.name === "fixture-confirm"));
+        assert.ok(
+          received.some(
+            (e) => e.type === "session.usage" && e.usage.contextWindowMaxTokens,
+          ),
+        );
+        if (sessionId === "second") {
+          const until = async <T>(find: () => T | undefined) => {
+            for (let n = 0; n < 100; n++) {
+              const v = find();
+              if (v) return v;
+              await new Promise((r) => setTimeout(r, 30));
+            }
+            throw new Error("Timed out waiting for host event");
+          };
+          for (const behavior of ["deny", "allow"] as const) {
+            received.length = 0;
+            await c.send({
+              type: "session.prompt",
+              sessionId,
+              prompt: {
+                clientMessageId: randomUUID(),
+                delivery: "auto",
+                input: {
+                  type: "command",
+                  name: "fixture-confirm",
+                  arguments: "",
+                },
+              },
+            });
+            const permission = await until(() =>
+              received.find((e) => e.type === "session.permission"),
+            );
+            await c.send({
+              type: "session.permission",
+              sessionId,
+              permissionId: permission.request.id,
+              response: { behavior },
+            });
+            await until(() =>
+              received.find(
+                (e) => e.type === "session.turn" && e.state === "completed",
+              ),
+            );
+            assert.equal(
+              await readFile(join(dir, "decision"), "utf8"),
+              String(behavior === "allow"),
+            );
+          }
+        }
+      }
       await c.send({ type: "session.close", sessionId, requestId: "close" });
     }
     assert.deepEqual(

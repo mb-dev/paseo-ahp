@@ -3,12 +3,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type {
   ProviderConnection,
   ProviderEvent,
+  ProviderModel,
   ProviderInput,
   ProviderSessionSummary,
 } from "@getpaseo/plugin/server/provider";
 import {
   ActionType,
-  MessageKind,
+  PendingMessageKind,
+  type UsageInfo,
   chatReducer,
   type ActiveTurn,
   type ChatAction,
@@ -21,6 +23,10 @@ import {
   type Subscription,
 } from "@microsoft/agent-host-protocol/client";
 import { dial } from "./transport.ts";
+import { readModels } from "./models.ts";
+import { makeMessage } from "./prompt.ts";
+import { pendingPermissions } from "./permissions.ts";
+import { readSessionInfo } from "./session-info.ts";
 import { timeline } from "./timeline.ts";
 type Open = Extract<ProviderInput, { type: "session.open" }>;
 type Emit = (event: ProviderEvent) => void;
@@ -31,8 +37,22 @@ type Live = {
   pending?: string;
   localPrompt?: { turnId: string; clientMessageId: string };
   model?: string;
+  models: ProviderModel[];
+  thinking?: string;
+  steers: Map<string, { clientMessageId: string; turnId: string }>;
+  commands?: string;
+  permissions: ReturnType<typeof pendingPermissions>;
 };
-const features = ["session.persistence", "session.list", "prompt.message"];
+const features = [
+  "session.persistence",
+  "session.list",
+  "session.configure",
+  "prompt.message",
+  "prompt.image",
+  "permission",
+  "prompt.steer",
+  "prompt.command",
+];
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function connection(
@@ -41,6 +61,11 @@ export function connection(
 ): ProviderConnection {
   // Exclude credentials (including the query token) from persisted Paseo handles.
   const host = url.origin + url.pathname;
+  // Paseo serializes this object to derive the session ID. Match existing opened handles.
+  const persistenceFor = (resource: string) => ({
+    version: 1,
+    data: { resource, host },
+  });
   const capabilities = features.filter((c) => offered.includes(c));
   const listeners = new Set<Emit>();
   const sessions = new Map<string, Live>();
@@ -49,6 +74,79 @@ export function connection(
   const emit: Emit = (e) => {
     for (const f of listeners) f(e);
   };
+  function publishModels(id: string, live: Live) {
+    emit({
+      type: "session.config",
+      sessionId: id,
+      config: {
+        model: live.model,
+        models: live.models,
+        modes: [],
+        thinkingOption: live.thinking,
+        thinkingOptions:
+          live.models.find((m) => m.id === live.model)?.thinkingOptions ?? [],
+      },
+    });
+  }
+  function syncPermissions(id: string, live: Live) {
+    if (!capabilities.includes("permission")) return;
+    const next = pendingPermissions(live.state.activeTurn);
+    for (const [key, v] of next)
+      if (
+        JSON.stringify(live.permissions.get(key)?.request) !==
+        JSON.stringify(v.request)
+      )
+        emit({ type: "session.permission", sessionId: id, request: v.request });
+    for (const key of live.permissions.keys())
+      if (!next.has(key))
+        emit({
+          type: "session.permission_resolved",
+          sessionId: id,
+          permissionId: key,
+        });
+    live.permissions = next;
+  }
+  async function publishInfo(id: string, live: Live) {
+    try {
+      const info = await readSessionInfo(live.client, live.channel);
+      if (!info || sessions.get(id) !== live) return;
+      const key = JSON.stringify(info.commands);
+      if (live.commands !== key) {
+        live.commands = key;
+        emit({
+          type: "session.commands",
+          sessionId: id,
+          commands: info.commands,
+        });
+      }
+      if (info.usage)
+        emit({ type: "session.usage", sessionId: id, usage: info.usage });
+    } catch (e) {
+      if (sessions.get(id) === live)
+        emit({
+          type: "session.notice",
+          sessionId: id,
+          notice: {
+            id: "session-info",
+            severity: "warning",
+            title: "Cannot read Pi session information",
+            description: message(e),
+          },
+        });
+    }
+  }
+  function publishUsage(id: string, turnId: string, u: UsageInfo) {
+    emit({
+      type: "session.usage",
+      sessionId: id,
+      turnId,
+      usage: {
+        inputTokens: u.inputTokens,
+        outputTokens: u.outputTokens,
+        cachedInputTokens: u.cacheReadTokens,
+      },
+    });
+  }
   async function acquire() {
     const c = await dial(url);
     if (closed) {
@@ -88,7 +186,7 @@ export function connection(
             cwd,
             title: s.title,
             updatedAt: s.modifiedAt,
-            persistence: { version: 1, data: { host, resource: s.resource } },
+            persistence: persistenceFor(s.resource),
           });
           if (input.limit && rows.length >= input.limit) break;
         }
@@ -124,7 +222,41 @@ export function connection(
         if (env.serverSeq <= seq) continue;
         seq = env.serverSeq;
         const a = env.action as ChatAction;
+        if (a.type === ActionType.ChatPendingMessageSet) {
+          const steer = live.steers.get(a.id);
+          if (steer) {
+            live.steers.delete(a.id);
+            emit({
+              type: "session.prompt_result",
+              sessionId: id,
+              clientMessageId: steer.clientMessageId,
+              result: env.rejectionReason
+                ? { type: "failed", error: { message: env.rejectionReason } }
+                : { type: "steer", turnId: steer.turnId },
+            });
+          }
+        }
         if (env.rejectionReason) {
+          if (
+            a.type === ActionType.ChatInputCompleted ||
+            a.type === ActionType.ChatToolCallConfirmed ||
+            a.type === ActionType.ChatToolCallResultConfirmed
+          ) {
+            emit({
+              type: "session.notice",
+              sessionId: id,
+              notice: {
+                id:
+                  "approval-" +
+                  ("toolCallId" in a ? a.toolCallId : a.requestId),
+                severity: "error",
+                title: "Host rejected the tool response",
+                description: env.rejectionReason,
+              },
+            });
+            live.permissions.clear();
+            syncPermissions(id, live);
+          }
           if (
             a.type === ActionType.ChatTurnStarted &&
             live.pending === a.turnId
@@ -151,6 +283,23 @@ export function connection(
             });
           live.pending = undefined;
         }
+        if (
+          a.type === ActionType.ChatInputRequested ||
+          a.type === ActionType.ChatInputCompleted ||
+          a.type === ActionType.ChatToolCallReady ||
+          a.type === ActionType.ChatToolCallComplete ||
+          a.type === ActionType.ChatToolCallConfirmed ||
+          a.type === ActionType.ChatToolCallResultConfirmed ||
+          !live.state.activeTurn
+        )
+          syncPermissions(id, live);
+        if (
+          a.type === ActionType.ChatResponsePart &&
+          a.part.kind === "systemNotification"
+        )
+          await publishInfo(id, live);
+        if (a.type === ActionType.ChatUsage)
+          publishUsage(id, a.turnId, a.usage);
         if (live.state.activeTurn) show(live.state.activeTurn);
         if (
           a.type === ActionType.ChatTurnComplete ||
@@ -176,10 +325,23 @@ export function connection(
           if (live.localPrompt?.turnId === a.turnId)
             live.localPrompt = undefined;
           rendered.clear();
+          await publishInfo(id, live);
         }
       }
     } finally {
       if (sessions.get(id) === live) {
+        for (const steer of live.steers.values())
+          emit({
+            type: "session.prompt_result",
+            sessionId: id,
+            clientMessageId: steer.clientMessageId,
+            result: {
+              type: "failed",
+              error: {
+                message: "Disconnected before steering was acknowledged",
+              },
+            },
+          });
         sessions.delete(id);
         await release(live.client);
         emit({
@@ -248,7 +410,15 @@ export function connection(
         client: c,
         channel,
         state: chat,
-        model: input.config.model,
+        model: input.config.model ?? chat.draft?.model?.id,
+        thinking:
+          input.config.thinkingOption ??
+          (typeof chat.draft?.model?.config?.thinkingLevel === "string"
+            ? chat.draft.model.config.thinkingLevel
+            : undefined),
+        steers: new Map(),
+        permissions: new Map(),
+        models: await readModels(c, state?.provider),
       };
       sessions.set(id, live);
       emit({
@@ -259,10 +429,13 @@ export function connection(
         title: state?.title,
         restoration: "core",
         capabilities,
-        persistence: { version: 1, data: { resource: uri, host } },
+        persistence: persistenceFor(uri),
       });
+      publishModels(id, live);
+      syncPermissions(id, live);
       if (input.history === "replay")
         for (const t of chat.turns) {
+          if (t.usage) publishUsage(id, t.id, t.usage);
           for (const item of timeline(t))
             emit({
               type: "timeline.item",
@@ -292,6 +465,7 @@ export function connection(
         for (const item of timeline(chat.activeTurn))
           emit({ type: "timeline.item", sessionId: id, item });
       }
+      await publishInfo(id, live);
       emit({
         type: "session.ready",
         sessionId: id,
@@ -313,11 +487,16 @@ export function connection(
     async send(i) {
       try {
         if (i.type === "catalog") {
-          emit({
-            type: "catalog",
-            requestId: i.requestId,
-            catalog: { models: [], modes: [] },
-          });
+          const client = await acquire();
+          try {
+            emit({
+              type: "catalog",
+              requestId: i.requestId,
+              catalog: { models: await readModels(client), modes: [] },
+            });
+          } finally {
+            await release(client);
+          }
           return;
         }
         if (i.type === "sessions") return await list(i);
@@ -325,28 +504,46 @@ export function connection(
         if (!("sessionId" in i)) throw new Error("Unsupported request");
         const live = sessions.get(i.sessionId);
         if (!live) throw new Error("Session is not connected");
+        if (i.type === "session.permission") {
+          const pending = live.permissions.get(i.permissionId);
+          if (!pending)
+            throw new Error("This confirmation is no longer pending");
+          live.client.dispatch(live.channel, pending.answer(i.response));
+          return;
+        }
         if (i.type === "session.prompt") {
           const p = i.prompt;
-          if (live.state.activeTurn || live.pending)
-            throw new Error("The host already has an active turn");
-          if (
-            p.input.type !== "message" ||
-            p.input.content.some((x) => x.type !== "text")
-          )
-            throw new Error("Only text prompts are supported");
+          const model = live.model
+            ? {
+                id: live.model,
+                ...(live.thinking
+                  ? { config: { thinkingLevel: live.thinking } }
+                  : {}),
+              }
+            : undefined;
+          const msg = makeMessage(p, model);
+          const active = live.state.activeTurn?.id ?? live.pending;
+          if (active && p.delivery === "steer") {
+            const id = randomUUID();
+            live.client.dispatch(live.channel, {
+              type: ActionType.ChatPendingMessageSet,
+              kind: PendingMessageKind.Steering,
+              id,
+              message: msg,
+            });
+            live.steers.set(id, {
+              clientMessageId: p.clientMessageId,
+              turnId: active,
+            });
+            return;
+          }
+          if (active) throw new Error("The host already has an active turn");
           const turnId = randomUUID();
           live.client.dispatch(live.channel, {
             type: ActionType.ChatTurnStarted,
             turnId,
             startedAt: new Date().toISOString(),
-            message: {
-              origin: { kind: MessageKind.User },
-              text: p.input.content
-                .filter((x) => x.type === "text")
-                .map((x) => x.text)
-                .join("\n"),
-              ...(live.model ? { model: { id: live.model } } : {}),
-            },
+            message: msg,
           });
           live.pending = turnId;
           live.localPrompt = { turnId, clientMessageId: p.clientMessageId };
@@ -364,7 +561,35 @@ export function connection(
           });
           return;
         }
-        if (i.type === "session.close") {
+        if (i.type === "session.configure") {
+          const { model, thinkingOption } = i.changes;
+          if (
+            Object.keys(i.changes).some(
+              (k) => k !== "model" && k !== "thinkingOption",
+            )
+          )
+            throw new Error("Unsupported session configuration");
+          const nextId =
+            model === undefined ? live.model : (model ?? undefined);
+          const selected = live.models.find((m) => m.id === nextId);
+          if (model && (!selected || selected.isSelectable === false))
+            throw new Error("The AHP host does not offer the selected model");
+          const supports = (id: string) =>
+            selected?.thinkingOptions?.some((o) => o.id === id);
+          if (thinkingOption && !supports(thinkingOption))
+            throw new Error(
+              "The selected model does not offer this thinking level",
+            );
+          const nextThinking =
+            thinkingOption === undefined
+              ? live.thinking && supports(live.thinking)
+                ? live.thinking
+                : selected?.defaultThinkingOptionId
+              : (thinkingOption ?? undefined);
+          live.model = nextId;
+          live.thinking = nextThinking;
+          publishModels(i.sessionId, live);
+        } else if (i.type === "session.close") {
           sessions.delete(i.sessionId);
           await release(live.client);
           emit({ type: "session.closed", sessionId: i.sessionId });

@@ -26,7 +26,9 @@ If the URL contains a token, restrict access with `chmod 600 ~/.paseo/ahp.json`.
 
 Select **Agent Host Protocol** in Paseo and choose a session by name. For example, choosing `3d-printing` opens that session’s default chat and replays its history. On subsequent opens, the provider uses the host’s session URI. Keep the endpoint’s origin and path stable across restarts. Rotating a query-string token preserves the saved handle.
 
-The provider lists sessions with file working directories and assumes the daemon and host agree on those paths. It supports text prompts, streamed text and reasoning, basic tool status, and interrupt requests. Interactive tool approvals, attachments, and switching chats within a session require the host’s own client.
+The provider lists sessions with file working directories and assumes the daemon and host agree on those paths. The composer lists the host’s models and supported thinking levels. Selected values travel with each prompt. You can send inline images, steer an active turn, inspect tool inputs and results, and respond to host-issued tool and confirmation requests. Paseo replays history from the session’s default chat.
+
+Hosts advertising the Pi session-info extension also provide workspace slash commands and a context measurement from the live Pi session. After compaction Pi can report an unknown token count until it receives another model response. Turn usage is reported separately. [Pi AHP extension proposal](https://github.com/Qusic/pi-ahp/pull/8)
 
 ## Development
 
@@ -43,5 +45,7 @@ To exercise discovery and resume against a real Pi AHP server, set `PI_AHP_BIN` 
 ```sh
 PI_AHP_BIN="$(command -v pi-ahp)" npm test
 ```
+
+Set `PI_AHP_EXPECT_DISCOVERY=1` when testing a Pi AHP binary that includes the session-info extension and confirmation support. This also exercises slash-command discovery, execution, and approval with a fixture extension.
 
 To load the checkout into Paseo, run `paseo plugin install "$PWD"` after `npm ci`.
