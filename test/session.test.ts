@@ -55,7 +55,9 @@ test(
       pi.registerCommand("fixture-confirm", {description:"Ask for an explicit decision",handler:async (_args,ctx)=>{
         const answer=await ctx.ui.confirm("Fixture approval","Continue this test?");
         const fs=await import("node:fs/promises");
-        await fs.writeFile(${JSON.stringify(join(dir, "decision"))},String(answer));
+        await fs.writeFile(${JSON.stringify(
+          join(dir, "decision"),
+        )},String(answer));
       }});
     }`,
     );
@@ -124,6 +126,7 @@ test(
       "permission",
       "prompt.command",
       "session.configure",
+      "session.rename",
       "session.persistence",
       "session.list",
       "prompt.message",
@@ -164,12 +167,14 @@ test(
           mcpServers: {},
           settings: {},
           persist: true,
+          title: "stale Paseo title",
           cwd: dir,
         },
         persistence: rows[0].persistence,
       });
       assert.equal(received.at(-1)?.type, "session.ready");
       assert.equal(received[0].type, "session.opened");
+      assert.equal(received[0].title, "3d-printing");
       assert.equal(
         JSON.stringify(received[0].persistence),
         JSON.stringify(rows[0].persistence),
@@ -253,6 +258,46 @@ test(
     assert.deepEqual(
       (await discover()).map((s) => s.persistence),
       rows.map((s) => s.persistence),
+    );
+    received.length = 0;
+    await c.send({
+      type: "session.open",
+      sessionId: "new",
+      requestId: "create",
+      history: "skip",
+      config: {
+        cwd: dir,
+        title: "initial title",
+        persist: true,
+        env: {},
+        settings: {},
+        mcpServers: {},
+      },
+    });
+    const opened = received.find((e) => e.type === "session.opened");
+    assert.ok(opened?.persistence, JSON.stringify(received));
+    assert.equal(opened.title, "initial title");
+    await c.send({
+      type: "session.close",
+      sessionId: "new",
+      requestId: "close-new",
+    });
+    await c.send({
+      type: "session.rename",
+      requestId: "rename",
+      persistence: opened.persistence,
+      title: "new title",
+    });
+    assert.equal(
+      received.at(-1)?.type,
+      "request.completed",
+      JSON.stringify(received.at(-1)),
+    );
+    const after = await discover();
+    assert.equal(after.length, 2);
+    assert.deepEqual(
+      after.find((s) => s.title === "new title")?.persistence,
+      opened.persistence,
     );
   },
 );

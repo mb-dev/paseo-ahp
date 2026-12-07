@@ -26,6 +26,8 @@ If the URL contains a token, restrict access with `chmod 600 ~/.paseo/ahp.json`.
 
 Select **Agent Host Protocol** in Paseo and choose a session by name. For example, choosing `3d-printing` opens that session’s default chat and replays its history. On subsequent opens, the provider uses the host’s session URI. Keep the endpoint’s origin and path stable across restarts. Rotating a query-string token preserves the saved handle.
 
+When Paseo creates a titled session, the provider sends its title to the host. Resuming an existing session preserves the host title. Paseo daemons that offer the optional `session.rename` capability also forward later title edits, including edits to closed sessions.
+
 The provider lists sessions with file working directories and assumes the daemon and host agree on those paths. The composer lists the host’s models and supported thinking levels. Selected values travel with each prompt. You can send inline images, steer an active turn, inspect tool inputs and results, and respond to host-issued tool and confirmation requests. Paseo replays history from the session’s default chat.
 
 Hosts advertising the Pi session-info extension also provide workspace slash commands and a context measurement from the live Pi session. After compaction Pi can report an unknown token count until it receives another model response. Turn usage is reported separately. [Pi AHP extension proposal](https://github.com/Qusic/pi-ahp/pull/8)
