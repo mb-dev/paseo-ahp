@@ -49,3 +49,10 @@ PI_AHP_BIN="$(command -v pi-ahp)" npm test
 Set `PI_AHP_EXPECT_DISCOVERY=1` when testing a Pi AHP binary that includes the session-info extension and confirmation support. This also exercises slash-command discovery, execution, and approval with a fixture extension.
 
 To load the checkout into Paseo, run `paseo plugin install "$PWD"` after `npm ci`.
+
+## Development
+
+Use Node.js 24 or 26. Run `npm ci`, `npm run lint`, `npm run typecheck`, and
+`npm test`. To include the session-resume integration test locally, set
+`PI_AHP_BIN` to the absolute path of a Pi AHP executable. CI runs the test with
+a released host on both Node versions.

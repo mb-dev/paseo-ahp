@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "lint": "oxlint --deny-warnings index.server.ts server test"
   },
   "dependencies": {
     "@microsoft/agent-host-protocol": "1.1.0"
@@ -13,6 +14,8 @@
   "devDependencies": {
     "@getpaseo/plugin": "0.19.2",
     "@types/node": "^24",
+    "oxlint": "1.96.0",
     "typescript": "~5.9.3"
-  }
+  },
+  "license": "Apache-2.0"
 }
