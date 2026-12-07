@@ -15,7 +15,7 @@
     "@getpaseo/plugin": "0.19.2",
     "@types/node": "^24",
     "oxlint": "1.96.0",
-    "typescript": "~5.9.3"
+    "typescript": "~7.0.2"
   },
   "license": "Apache-2.0"
 }
