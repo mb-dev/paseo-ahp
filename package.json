@@ -16,5 +16,6 @@
     "@types/node": "^24",
     "oxlint": "1.96.0",
     "typescript": "~5.9.3"
-  }
+  },
+  "license": "MIT"
 }
