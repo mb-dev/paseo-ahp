@@ -13,7 +13,7 @@
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.19.2",
-    "@types/node": "^24",
+    "@types/node": "^26",
     "oxlint": "1.96.0",
     "typescript": "~5.9.3"
   },
