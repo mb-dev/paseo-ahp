@@ -1,5 +1,8 @@
 import type { ActiveTurn, Turn } from "@microsoft/agent-host-protocol";
-import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderTimelineItem,
+  ProviderToolCallDetail,
+} from "@getpaseo/plugin/server/provider";
 export function timeline(
   turn: Turn | ActiveTurn,
   clientMessageId?: string,
@@ -46,24 +49,12 @@ export function timeline(
         .join("\n");
       const structured =
         "structuredContent" in t ? t.structuredContent : undefined;
-      const detail = {
-        type: "plain_text" as const,
-        label: t.displayName,
-        text:
-          [
-            typeof input === "string" ? input : JSON.stringify(input),
-            output,
-            structured ? JSON.stringify(structured) : undefined,
-          ]
-            .filter(Boolean)
-            .join("\n") || t.status,
-      };
       const base = {
         type: "tool_call" as const,
         id: turn.id + "/" + t.toolCallId,
         callId: t.toolCallId,
-        name: t.toolName,
-        detail,
+        name: t.contributor ? "mcp__" + t.toolName : t.toolName,
+        detail: toolDetail(t, input, output, structured),
       };
       items.push(
         status === "failed"
@@ -85,4 +76,73 @@ export function timeline(
     }
   }
   return items;
+}
+
+type JsonValue = Extract<ProviderToolCallDetail, { type: "unknown" }>["input"];
+
+type ToolCall = Extract<
+  (Turn | ActiveTurn)["responseParts"][number],
+  { kind: "toolCall" }
+>["toolCall"];
+
+/**
+ * Pi's built-in tools in Paseo's own views. pi-ahp sends each one's subject as
+ * `toolInput`: the command for bash, the path for files, the search for grep and find.
+ * A client tool (Paseo's MCP tools) keeps its JSON arguments, so Paseo names the call.
+ */
+function toolDetail(
+  t: ToolCall,
+  input: string | { uri: string } | undefined,
+  output: string | undefined,
+  structured: Record<string, unknown> | undefined,
+): ProviderToolCallDetail {
+  const subject = typeof input === "string" ? input : undefined;
+  if (t.contributor)
+    return {
+      type: "unknown",
+      input: parseJson(subject) ?? null,
+      output: (structured as JsonValue | undefined) ?? output ?? null,
+    };
+  if (subject)
+    switch (t.toolName) {
+      case "bash":
+        return { type: "shell", command: subject, output };
+      case "read":
+        return { type: "read", filePath: subject, content: output };
+      case "write":
+        return { type: "write", filePath: subject };
+      case "edit":
+        return { type: "edit", filePath: subject, unifiedDiff: output };
+      case "grep":
+        return {
+          type: "search",
+          query: subject,
+          toolName: "grep",
+          content: output,
+        };
+      case "find":
+        return {
+          type: "search",
+          query: subject,
+          toolName: "glob",
+          content: output,
+        };
+    }
+  return {
+    type: "plain_text",
+    label: t.displayName,
+    text:
+      [subject ?? (input ? JSON.stringify(input) : undefined), output]
+        .filter(Boolean)
+        .join("\n") || t.status,
+  };
+}
+
+function parseJson(text: string | undefined): JsonValue | undefined {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text) as JsonValue;
+  } catch {
+    return text;
+  }
 }

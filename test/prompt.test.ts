@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { makeMessage } from "../server/prompt.ts";
+import { timeline } from "../server/timeline.ts";
 import { pendingPermissions } from "../server/permissions.ts";
 import {
   MessageKind,
@@ -69,4 +70,41 @@ test("only explicit outstanding confirmation requests accept a user decision", (
     requestId: "approval",
     response: "accept",
   });
+});
+
+test("shows pi's built-in tools in Paseo's views", () => {
+  const call = (toolName: string, toolInput: string, text: string) => ({
+    kind: "toolCall",
+    id: toolName,
+    toolCall: {
+      status: "completed",
+      toolCallId: toolName,
+      toolName,
+      displayName: toolName,
+      invocationMessage: "",
+      toolInput,
+      success: true,
+      pastTenseMessage: "",
+      content: [{ type: "text", text }],
+    },
+  });
+  const turn = {
+    id: "t",
+    message: { text: "go" },
+    responseParts: [
+      call("bash", "ls -la", "total 0"),
+      call("read", "a.ts", "const a = 1;"),
+      call("edit", "a.ts", "@@ -1 +1 @@"),
+      call("grep", "foo in src", "src/a.ts:1"),
+      call("todo", '{"x":1}', "ok"),
+    ],
+  } as unknown as Parameters<typeof timeline>[0];
+  const details = timeline(turn).flatMap((i) => (i.type === "tool_call" ? [i.detail] : []));
+  assert.deepEqual(details, [
+    { type: "shell", command: "ls -la", output: "total 0" },
+    { type: "read", filePath: "a.ts", content: "const a = 1;" },
+    { type: "edit", filePath: "a.ts", unifiedDiff: "@@ -1 +1 @@" },
+    { type: "search", query: "foo in src", toolName: "grep", content: "src/a.ts:1" },
+    { type: "plain_text", label: "todo", text: '{"x":1}\nok' },
+  ]);
 });
