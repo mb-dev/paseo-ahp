@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { makeMessage } from "../server/prompt.ts";
 import { timeline } from "../server/timeline.ts";
-import { commandsOf, usageOf } from "../server/session-info.ts";
+import { commandsOf, usageOf, withCompletedCommands } from "../server/session-info.ts";
 import { CustomizationType, type Customization } from "@microsoft/agent-host-protocol";
 import { pendingPermissions } from "../server/permissions.ts";
 import {
@@ -148,4 +148,20 @@ test("counts the context a turn leaves in use the way pi does", () => {
     cachedInputTokens: undefined,
     contextWindowUsedTokens: 15,
   });
+});
+
+test("adds the commands the host completes after / that the customizations do not list", () => {
+  const listed = [{ name: "skill:notes", description: "Take notes", kind: "skill" as const }];
+  const completions = {
+    items: [
+      { insertText: "/skill:notes ", attachment: { type: "resource", label: "/skill:notes", _meta: {} } },
+      { insertText: "/rename ", attachment: { type: "resource", label: "/rename", _meta: { description: "Set the session name" } } },
+      { insertText: "@file.ts", attachment: { type: "resource", label: "file.ts" } },
+    ],
+  } as never;
+  assert.deepEqual(withCompletedCommands(listed, completions), [
+    { name: "skill:notes", description: "Take notes", kind: "skill" },
+    { name: "rename", description: "Set the session name", kind: "command" },
+  ]);
+  assert.deepEqual(withCompletedCommands(listed, undefined), listed);
 });

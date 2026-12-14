@@ -4,6 +4,8 @@ import type {
   ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import {
+  CompletionItemKind,
+  type CompletionsResult,
   type Customization,
   CustomizationType,
   type SessionState,
@@ -35,6 +37,49 @@ export function commandsOf(
     });
   }
   return [...commands.values()];
+}
+
+/**
+ * Adds the commands the host completes after `/` that the customizations do not
+ * list, such as those pi's extensions registered. AHP has no customization for
+ * extensions; pi-ahp offers their commands only as completions.
+ */
+export function withCompletedCommands(
+  commands: readonly ProviderCommand[],
+  completions: CompletionsResult | undefined,
+): ProviderCommand[] {
+  const all = [...commands];
+  const names = new Set(commands.map((c) => c.name));
+  for (const item of completions?.items ?? []) {
+    const name = /^\/(\S+)\s*$/u.exec(item.insertText)?.[1];
+    if (!name || names.has(name)) continue;
+    names.add(name);
+    const description = item.attachment._meta?.description;
+    all.push({
+      name,
+      description: typeof description === "string" ? description : "",
+      kind: "command",
+    });
+  }
+  return all;
+}
+
+/** What the host completes for a bare `/` on the chat, or nothing if it cannot say. */
+export async function readSlashCompletions(
+  client: AhpClient,
+  chat: string,
+): Promise<CompletionsResult | undefined> {
+  try {
+    return await client.request("completions", {
+      kind: CompletionItemKind.UserMessage,
+      channel: chat,
+      text: "/",
+      offset: 1,
+    });
+  } catch {
+    // A host without completions still has its customizations' commands.
+    return undefined;
+  }
 }
 
 /** Reads the session's customizations from a fresh snapshot of its channel. */
