@@ -11,6 +11,7 @@ import type {
 import {
   ActionType,
   PendingMessageKind,
+  ReconnectResultType,
   type UsageInfo,
   chatReducer,
   type ActiveTurn,
@@ -23,7 +24,13 @@ import {
   type Subscription,
 } from "@microsoft/agent-host-protocol/client";
 import { readSession } from "./title.ts";
-import { dial } from "./transport.ts";
+import { clientIds, dial, redial } from "./transport.ts";
+import {
+  type ClientTools,
+  connectClientTools,
+  ownedRunningCall,
+  publish,
+} from "./client-tools.ts";
 import { readModels } from "./models.ts";
 import { makeMessage } from "./prompt.ts";
 import { pendingPermissions } from "./permissions.ts";
@@ -40,7 +47,11 @@ type Open = Extract<ProviderInput, { type: "session.open" }>;
 type Emit = (event: ProviderEvent) => void;
 type Live = {
   client: AhpClient;
+  /** The AHP session channel. */
+  session: string;
   channel: string;
+  /** The last chat action applied, to resume from after a reconnect. */
+  seq: number;
   state: ChatState;
   pending?: string;
   localPrompt?: { turnId: string; clientMessageId: string };
@@ -50,6 +61,10 @@ type Live = {
   steers: Map<string, { clientMessageId: string; turnId: string }>;
   commands?: string;
   permissions: ReturnType<typeof pendingPermissions>;
+  /** The session's MCP tools, when the host accepted them as client tools. */
+  tools?: ClientTools;
+  /** Client tool calls this plugin has started running. */
+  running: Set<string>;
 };
 const features = [
   "session.persistence",
@@ -69,6 +84,8 @@ export function connection(
   offered: readonly string[],
 ): Omit<ProviderConnection, "send"> & {
   send(input: ProviderInput | Rename): Promise<void>;
+  /** Closes one session's socket without telling the host, as a network drop would. For tests. */
+  dropForTest?(sessionId: string): void;
 } {
   // Exclude credentials (including the query token) from persisted Paseo handles.
   const host = url.origin + url.pathname;
@@ -227,117 +244,127 @@ export function connection(
       }
     }
     try {
-      for await (const event of sub) {
-        if (event.type !== "action" || sessions.get(id) !== live) continue;
-        const env = event.params;
-        if (env.serverSeq <= seq) continue;
-        seq = env.serverSeq;
-        const a = env.action as ChatAction;
-        if (a.type === ActionType.ChatPendingMessageSet) {
-          const steer = live.steers.get(a.id);
-          if (steer) {
-            live.steers.delete(a.id);
-            emit({
-              type: "session.prompt_result",
-              sessionId: id,
-              clientMessageId: steer.clientMessageId,
-              result: env.rejectionReason
-                ? { type: "failed", error: { message: env.rejectionReason } }
-                : { type: "steer", turnId: steer.turnId },
-            });
+      while (true) {
+        for await (const event of sub) {
+          if (event.type !== "action" || sessions.get(id) !== live) continue;
+          const env = event.params;
+          if (env.serverSeq <= seq) continue;
+          seq = env.serverSeq;
+          live.seq = seq;
+          const a = env.action as ChatAction;
+          if (a.type === ActionType.ChatPendingMessageSet) {
+            const steer = live.steers.get(a.id);
+            if (steer) {
+              live.steers.delete(a.id);
+              emit({
+                type: "session.prompt_result",
+                sessionId: id,
+                clientMessageId: steer.clientMessageId,
+                result: env.rejectionReason
+                  ? { type: "failed", error: { message: env.rejectionReason } }
+                  : { type: "steer", turnId: steer.turnId },
+              });
+            }
           }
-        }
-        if (env.rejectionReason) {
-          if (
-            a.type === ActionType.ChatInputCompleted ||
-            a.type === ActionType.ChatToolCallConfirmed ||
-            a.type === ActionType.ChatToolCallResultConfirmed
-          ) {
-            emit({
-              type: "session.notice",
-              sessionId: id,
-              notice: {
-                id:
-                  "approval-" +
-                  ("toolCallId" in a ? a.toolCallId : a.requestId),
-                severity: "error",
-                title: "Host rejected the tool response",
-                description: env.rejectionReason,
-              },
-            });
-            live.permissions.clear();
-            syncPermissions(id, live);
+          if (env.rejectionReason) {
+            if (
+              a.type === ActionType.ChatInputCompleted ||
+              a.type === ActionType.ChatToolCallConfirmed ||
+              a.type === ActionType.ChatToolCallResultConfirmed
+            ) {
+              emit({
+                type: "session.notice",
+                sessionId: id,
+                notice: {
+                  id:
+                    "approval-" +
+                    ("toolCallId" in a ? a.toolCallId : a.requestId),
+                  severity: "error",
+                  title: "Host rejected the tool response",
+                  description: env.rejectionReason,
+                },
+              });
+              live.permissions.clear();
+              syncPermissions(id, live);
+            }
+            if (
+              a.type === ActionType.ChatTurnStarted &&
+              live.pending === a.turnId
+            ) {
+              live.pending = undefined;
+              emit({
+                type: "session.turn",
+                sessionId: id,
+                turnId: a.turnId,
+                state: "failed",
+                error: { message: env.rejectionReason },
+              });
+            }
+            continue;
           }
-          if (
-            a.type === ActionType.ChatTurnStarted &&
-            live.pending === a.turnId
-          ) {
+          live.state = chatReducer(live.state, a);
+          if (a.type === ActionType.ChatToolCallReady) runClientTools(live);
+          if (a.type === ActionType.ChatTurnStarted) {
+            if (live.pending !== a.turnId)
+              emit({
+                type: "session.turn",
+                sessionId: id,
+                turnId: a.turnId,
+                state: "started",
+              });
             live.pending = undefined;
-            emit({
-              type: "session.turn",
-              sessionId: id,
-              turnId: a.turnId,
-              state: "failed",
-              error: { message: env.rejectionReason },
-            });
           }
-          continue;
-        }
-        live.state = chatReducer(live.state, a);
-        if (a.type === ActionType.ChatTurnStarted) {
-          if (live.pending !== a.turnId)
+          if (
+            a.type === ActionType.ChatInputRequested ||
+            a.type === ActionType.ChatInputCompleted ||
+            a.type === ActionType.ChatToolCallReady ||
+            a.type === ActionType.ChatToolCallComplete ||
+            a.type === ActionType.ChatToolCallConfirmed ||
+            a.type === ActionType.ChatToolCallResultConfirmed ||
+            !live.state.activeTurn
+          )
+            syncPermissions(id, live);
+          if (
+            a.type === ActionType.ChatResponsePart &&
+            a.part.kind === "systemNotification"
+          )
+            await publishInfo(id, live);
+          if (a.type === ActionType.ChatUsage)
+            publishUsage(id, a.turnId, a.usage);
+          if (live.state.activeTurn) show(live.state.activeTurn);
+          if (
+            a.type === ActionType.ChatTurnComplete ||
+            a.type === ActionType.ChatTurnCancelled ||
+            a.type === ActionType.ChatError
+          ) {
+            const turn = live.state.turns.findLast((t) => t.id === a.turnId);
+            if (turn) show(turn);
             emit({
               type: "session.turn",
               sessionId: id,
               turnId: a.turnId,
-              state: "started",
+              state:
+                a.type === ActionType.ChatError
+                  ? "failed"
+                  : a.type === ActionType.ChatTurnCancelled
+                  ? "canceled"
+                  : "completed",
+              ...(a.type === ActionType.ChatError
+                ? { error: { message: a.part.error.message } }
+                : {}),
             });
-          live.pending = undefined;
+            if (live.localPrompt?.turnId === a.turnId)
+              live.localPrompt = undefined;
+            rendered.clear();
+            await publishInfo(id, live);
+          }
         }
-        if (
-          a.type === ActionType.ChatInputRequested ||
-          a.type === ActionType.ChatInputCompleted ||
-          a.type === ActionType.ChatToolCallReady ||
-          a.type === ActionType.ChatToolCallComplete ||
-          a.type === ActionType.ChatToolCallConfirmed ||
-          a.type === ActionType.ChatToolCallResultConfirmed ||
-          !live.state.activeTurn
-        )
-          syncPermissions(id, live);
-        if (
-          a.type === ActionType.ChatResponsePart &&
-          a.part.kind === "systemNotification"
-        )
-          await publishInfo(id, live);
-        if (a.type === ActionType.ChatUsage)
-          publishUsage(id, a.turnId, a.usage);
-        if (live.state.activeTurn) show(live.state.activeTurn);
-        if (
-          a.type === ActionType.ChatTurnComplete ||
-          a.type === ActionType.ChatTurnCancelled ||
-          a.type === ActionType.ChatError
-        ) {
-          const turn = live.state.turns.findLast((t) => t.id === a.turnId);
-          if (turn) show(turn);
-          emit({
-            type: "session.turn",
-            sessionId: id,
-            turnId: a.turnId,
-            state:
-              a.type === ActionType.ChatError
-                ? "failed"
-                : a.type === ActionType.ChatTurnCancelled
-                ? "canceled"
-                : "completed",
-            ...(a.type === ActionType.ChatError
-              ? { error: { message: a.part.error.message } }
-              : {}),
-          });
-          if (live.localPrompt?.turnId === a.turnId)
-            live.localPrompt = undefined;
-          rendered.clear();
-          await publishInfo(id, live);
-        }
+        // The connection dropped. Rejoin as the same client while the host keeps our place.
+        if (closed || sessions.get(id) !== live) break;
+        const resumed = await resume(live);
+        if (!resumed) break;
+        sub = resumed.sub;
+        seq = resumed.seq;
       }
     } finally {
       if (sessions.get(id) === live) {
@@ -354,6 +381,7 @@ export function connection(
             },
           });
         sessions.delete(id);
+        await live.tools?.close();
         await release(live.client);
         emit({
           type: "session.runtime_failed",
@@ -364,6 +392,124 @@ export function connection(
         });
       }
     }
+  }
+  /**
+   * Offers the session's MCP tools, such as Paseo's own, to the host as client
+   * tools. A host without client tools rejects them and the session goes on.
+   */
+  async function offerTools(
+    id: string,
+    c: AhpClient,
+    session: string,
+    servers: Open["config"]["mcpServers"],
+  ): Promise<ClientTools | undefined> {
+    const clientId = clientIds.get(c);
+    if (!clientId || !Object.keys(servers).length) return undefined;
+    const tools = await connectClientTools(servers, (description) =>
+      emit({
+        type: "session.notice",
+        sessionId: id,
+        notice: {
+          id: "client-tools",
+          severity: "warning",
+          title: "Cannot offer a tool server to the AHP host",
+          description,
+        },
+      }),
+    );
+    if (!tools.tools.length) {
+      await tools.close();
+      return undefined;
+    }
+    if (await publish(c, session, clientId, tools.tools)) return tools;
+    await tools.close();
+    return undefined;
+  }
+  /** Runs each client tool call the host routed to this client, once. */
+  function runClientTools(live: Live) {
+    const tools = live.tools;
+    const clientId = clientIds.get(live.client);
+    const turn = live.state.activeTurn;
+    if (!tools || !clientId || !turn) return;
+    for (const part of turn.responseParts) {
+      if (part.kind !== "toolCall") continue;
+      const call = ownedRunningCall(part.toolCall, clientId);
+      if (!call || live.running.has(call.toolCallId)) continue;
+      const running = tools.run(call.toolName, call.input);
+      if (!running) continue;
+      live.running.add(call.toolCallId);
+      void running.then((result) => {
+        live.running.delete(call.toolCallId);
+        if (live.state.activeTurn?.id !== turn.id) return;
+        live.client.dispatch(live.channel, {
+          type: ActionType.ChatToolCallComplete,
+          turnId: turn.id,
+          toolCallId: call.toolCallId,
+          result,
+        });
+      });
+    }
+  }
+  /**
+   * Reconnects a session whose AHP connection dropped, as the same client, and
+   * offers its tools again. Retries for a while, inside the host's grace period
+   * for a disconnected client. Returns the chat subscription to keep reading.
+   */
+  async function resume(
+    live: Live,
+  ): Promise<{ sub: Subscription; seq: number } | undefined> {
+    const clientId = clientIds.get(live.client);
+    if (!clientId) return undefined;
+    clients.delete(live.client);
+    for (const delay of [250, 1000, 2000, 4000, 8000]) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (closed) return undefined;
+      let sub: Subscription | undefined;
+      try {
+        const { client, result } = await redial(
+          url,
+          clientId,
+          live.seq,
+          [live.session, live.channel],
+          (c) => {
+            sub = c.attachSubscription(live.channel);
+          },
+        );
+        if (closed) {
+          await client.shutdown();
+          return undefined;
+        }
+        if ("missing" in result && result.missing?.includes(live.channel)) {
+          await client.shutdown();
+          return undefined;
+        }
+        clients.add(client);
+        live.client = client;
+        let seq = live.seq;
+        if (result.type === ReconnectResultType.Replay) {
+          for (const envelope of result.actions) {
+            if (envelope.channel !== live.channel || envelope.serverSeq <= seq) continue;
+            seq = envelope.serverSeq;
+            if (!envelope.rejectionReason)
+              live.state = chatReducer(live.state, envelope.action as ChatAction);
+          }
+        } else {
+          const snapshot = result.snapshots.find((s) => s.resource === live.channel);
+          if (snapshot) {
+            live.state = snapshot.state as ChatState;
+            seq = snapshot.fromSeq;
+          }
+        }
+        // A restarted host forgets its active clients; offering the tools again is harmless otherwise.
+        if (live.tools)
+          await publish(client, live.session, clientId, live.tools.tools);
+        runClientTools(live);
+        return sub ? { sub, seq } : undefined;
+      } catch {
+        await sub?.close();
+      }
+    }
+    return undefined;
   }
   function resourceFor(handle: ProviderPersistence) {
     const d = handle.data;
@@ -424,7 +570,9 @@ export function connection(
       const id = input.sessionId;
       const live: Live = {
         client: c,
+        session: uri,
         channel,
+        seq,
         state: chat,
         model: input.config.model ?? chat.draft?.model?.id,
         thinking:
@@ -435,7 +583,9 @@ export function connection(
         steers: new Map(),
         permissions: new Map(),
         models: await readModels(c, state?.provider),
+        running: new Set(),
       };
+      live.tools = await offerTools(id, c, uri, input.config.mcpServers);
       sessions.set(id, live);
       emit({
         type: "session.opened",
@@ -633,6 +783,7 @@ export function connection(
           publishModels(i.sessionId, live);
         } else if (i.type === "session.close") {
           sessions.delete(i.sessionId);
+          await live.tools?.close();
           await release(live.client);
           emit({ type: "session.closed", sessionId: i.sessionId });
         } else if (i.type === "session.interrupt") {
@@ -659,8 +810,13 @@ export function connection(
         else throw e;
       }
     },
+    dropForTest(sessionId: string) {
+      const live = sessions.get(sessionId);
+      void live?.client.shutdown();
+    },
     async close() {
       closed = true;
+      await Promise.allSettled([...sessions.values()].map((live) => live.tools?.close()));
       sessions.clear();
       await Promise.all([...clients].map(release));
       listeners.clear();

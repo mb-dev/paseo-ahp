@@ -1,6 +1,6 @@
 {
   "name": "paseo-ahp",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "lint": "oxlint --deny-warnings index.server.ts server test"
   },
   "dependencies": {
-    "@microsoft/agent-host-protocol": "1.1.0"
+    "@microsoft/agent-host-protocol": "1.1.0",
+    "@modelcontextprotocol/sdk": "1.32.2"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.19.2",
