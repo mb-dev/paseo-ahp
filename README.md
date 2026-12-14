@@ -30,6 +30,12 @@ When Paseo creates a titled session, the provider sends its title to the host. R
 
 The provider lists sessions with file working directories and assumes the daemon and host agree on those paths. The composer lists the host’s models and supported thinking levels. Selected values travel with each prompt. You can send inline images, steer an active turn, inspect tool inputs and results, and respond to host-issued tool and confirmation requests. Paseo replays history from the session’s default chat.
 
+## Paseo's tools in AHP sessions
+
+Paseo gives each session its own MCP tools, such as creating other agents and being told when they finish. The provider offers the HTTP ones to the host as AHP client tools: it publishes them with `session/activeClientSet`, runs each call the host routes back to it, and answers with `chat/toolCallComplete`. The tools appear to the agent as `<server>__<tool>`, for example `paseo__create_agent`. Credentials stay in the provider; the host sees only tool definitions and results.
+
+This needs a host that supports AHP client tools. A host without them rejects `session/activeClientSet`, and the session continues without the tools. If the connection to the host drops, the provider reconnects as the same client, so a host with a reconnect grace period keeps the session's tools and any call still running. After a host restart it offers the tools again.
+
 Hosts advertising the Pi session-info extension also provide workspace slash commands and a context measurement from the live Pi session. After compaction Pi can report an unknown token count until it receives another model response. Turn usage is reported separately. [Pi AHP extension proposal](https://github.com/Qusic/pi-ahp/pull/8)
 
 ## Development
@@ -47,6 +53,8 @@ To exercise discovery and resume against a real Pi AHP server, set `PI_AHP_BIN` 
 ```sh
 PI_AHP_BIN="$(command -v pi-ahp)" npm test
 ```
+
+To exercise Paseo's tools as client tools, set `PI_AHP_CLIENT_TOOLS_BIN` to a Pi AHP executable that supports AHP client tools. Those tests run a scripted model against a small MCP server, and cover a call, a dropped connection during a call, and a host restart. With `PI_AHP_BIN` set to a released host, another test checks that a host without client tools still works.
 
 Set `PI_AHP_EXPECT_DISCOVERY=1` when testing a Pi AHP binary that includes the session-info extension and confirmation support. This also exercises slash-command discovery, execution, and approval with a fixture extension.
 
