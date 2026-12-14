@@ -13,6 +13,7 @@ import {
   ActionType,
   PendingMessageKind,
   ReconnectResultType,
+  TurnState,
   type UsageInfo,
   chatReducer,
   type ActiveTurn,
@@ -377,10 +378,44 @@ export function connection(
         }
         // The connection dropped. Rejoin as the same client while the host keeps our place.
         if (closed || sessions.get(id) !== live) break;
+        const before = live.state.activeTurn?.id;
         const resumed = await resume(live);
         if (!resumed) break;
         sub = resumed.sub;
         seq = resumed.seq;
+        // Resuming rebuilds the state without going through the loop above. A turn that
+        // ended meanwhile, or that a host restart dropped, must still end in Paseo, or
+        // Paseo keeps waiting for it and holds queued messages.
+        if (before && live.state.activeTurn?.id !== before) {
+          const turn = live.state.turns.findLast((t) => t.id === before);
+          if (turn) show(turn);
+          emit({
+            type: "session.turn",
+            sessionId: id,
+            turnId: before,
+            state:
+              turn?.state === TurnState.Complete
+                ? "completed"
+                : turn?.state === TurnState.Error
+                  ? "failed"
+                  : "canceled",
+            ...(turn?.state === TurnState.Error
+              ? {
+                  error: {
+                    message:
+                      turn.responseParts.findLast((p) => p.kind === "error")?.error.message ??
+                      "The turn failed",
+                  },
+                }
+              : {}),
+          });
+          live.prompts.delete(before);
+          rendered.clear();
+        }
+        if (live.state.activeTurn && live.state.activeTurn.id !== before) {
+          emit({ type: "session.turn", sessionId: id, turnId: live.state.activeTurn.id, state: "started" });
+          show(live.state.activeTurn);
+        }
       }
     } finally {
       if (sessions.get(id) === live) {

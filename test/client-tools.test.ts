@@ -311,6 +311,41 @@ test("offers the tools again after the AHP host restarts", live, async (t) => {
   assert.equal(mcp.gate.calls, 2);
 });
 
+test("ends a turn that a host restart dropped, so Paseo stops waiting for it", live, async (t) => {
+  const dir = await setup(t, ["__echo"]);
+  let host = await startHost(dir);
+  const port = Number(host.url.port);
+  t.after(() => host.stop());
+  const mcp = await startMcp(t);
+  mcp.gate.hold = true;
+  const c = connection(host.url, ["session.persistence", "prompt.message"]);
+  t.after(() => c.close());
+  const { received, until } = collector(c);
+
+  await open(c, dir, mcp, "s1");
+  await until("ready", () => received.find((e) => e.type === "session.ready"));
+  await prompt(c, "s1", "call echo");
+  const started = await until("turn start", () =>
+    received.find((e) => e.type === "session.turn" && e.state === "started"),
+  );
+  await until("the tool to be called", () => mcp.gate.calls === 1 || undefined);
+
+  // The host restarts while the turn waits on the tool, and forgets the turn.
+  await host.stop();
+  host = await startHost(dir, port);
+  const ended = await until("the dropped turn to end", () =>
+    received.find(
+      (e) =>
+        e.type === "session.turn" &&
+        started.type === "session.turn" &&
+        e.turnId === started.turnId &&
+        e.state !== "started",
+    ),
+  );
+  assert.ok(ended.type === "session.turn" && ended.state !== "completed");
+  mcp.release();
+});
+
 test("works without client tools on a host that rejects them", { skip: !process.env.PI_AHP_BIN, timeout: 60000 }, async (t) => {
   const dir = await setup(t, ["__echo"]);
   // PI_AHP_BIN is the released host, which rejects client tools.
