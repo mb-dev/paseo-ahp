@@ -24,7 +24,7 @@ If the URL contains a token, restrict access with `chmod 600 ~/.paseo/ahp.json`.
 
 ## Resume a session
 
-Select **Agent Host Protocol** in Paseo and choose a session by name. For example, choosing `3d-printing` opens that session’s default chat and replays its history. On subsequent opens, the provider uses the host’s session URI. Keep the endpoint’s origin and path stable across restarts. Rotating a query-string token preserves the saved handle.
+Select **Agent Host Protocol** in Paseo and choose a session by name. For example, choosing `example-project` opens that session’s default chat and replays its history. On subsequent opens, the provider uses the host’s session URI. Keep the endpoint’s origin and path stable across restarts. Rotating a query-string token preserves the saved handle.
 
 When Paseo creates a titled session, the provider sends its title to the host. Resuming an existing session preserves the host title. Paseo daemons that offer the optional `session.rename` capability also forward later title edits, including edits to closed sessions.
 
