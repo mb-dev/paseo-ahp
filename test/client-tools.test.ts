@@ -154,6 +154,8 @@ async function setup(t: TestContext, script: string[]) {
   await writeFile(join(agentDir, "extensions", "scripted.ts"), SCRIPTED_MODEL);
   await writeFile(join(agentDir, "script.json"), JSON.stringify(script));
   await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "scripted", defaultModel: "model" }));
+  await mkdir(join(agentDir, "skills", "fixture"), { recursive: true });
+  await writeFile(join(agentDir, "skills", "fixture", "SKILL.md"), "---\nname: fixture\ndescription: A fixture skill\n---\nDo nothing.\n");
   return dir;
 }
 
@@ -219,10 +221,14 @@ test("runs a Paseo MCP tool that pi calls through the AHP host", live, async (t)
   assert.ok(call?.type === "timeline.item" && call.item.type === "tool_call");
   assert.equal(call.item.name, "mcp__paseo__echo");
   assert.deepEqual(call.item.detail, { type: "unknown", input: { text: "hi" }, output: "echo: hi" });
-  // The context window comes from pi's session info, and turn usage does not erase it.
+  // The context in use comes from the turn's usage.
   const usage = received.findLast((e) => e.type === "session.usage");
   assert.ok(usage?.type === "session.usage");
-  assert.equal(typeof usage.usage.contextWindowMaxTokens, "number");
+  assert.equal(typeof usage.usage.contextWindowUsedTokens, "number");
+  // Skills come from the session's customizations.
+  const commands = received.findLast((e) => e.type === "session.commands");
+  assert.ok(commands?.type === "session.commands");
+  assert.ok(commands.commands.some((c) => c.name === "skill:fixture" && c.kind === "skill"));
 });
 
 test("shows a steering message once, under Paseo's id", live, async (t) => {

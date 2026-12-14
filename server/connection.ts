@@ -7,7 +7,6 @@ import type {
   ProviderInput,
   ProviderPersistence,
   ProviderSessionSummary,
-  ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import {
   ActionType,
@@ -36,7 +35,7 @@ import {
 import { readModels } from "./models.ts";
 import { makeMessage } from "./prompt.ts";
 import { pendingPermissions } from "./permissions.ts";
-import { readSessionInfo } from "./session-info.ts";
+import { commandsOf, readCustomizations, usageOf } from "./session-info.ts";
 import { timeline } from "./timeline.ts";
 // Wire shape introduced by the optional Paseo rename capability.
 type Rename = {
@@ -64,8 +63,6 @@ type Live = {
   steers: Map<string, { clientMessageId: string; turnId: string }>;
   /** Steers the host accepted, by pending message id, until pi starts their turn. */
   steered: Map<string, string>;
-  /** The last usage sent. Paseo replaces usage whole, so each update repeats the rest. */
-  usage: ProviderUsage;
   commands?: string;
   permissions: ReturnType<typeof pendingPermissions>;
   /** The session's MCP tools, when the host accepted them as client tools. */
@@ -141,45 +138,37 @@ export function connection(
         });
     live.permissions = next;
   }
-  async function publishInfo(id: string, live: Live) {
+  async function publishCommands(id: string, live: Live) {
+    let commands;
     try {
-      const info = await readSessionInfo(live.client, live.channel);
-      if (!info || sessions.get(id) !== live) return;
-      const key = JSON.stringify(info.commands);
-      if (live.commands !== key) {
-        live.commands = key;
-        emit({
-          type: "session.commands",
-          sessionId: id,
-          commands: info.commands,
-        });
-      }
-      if (info.usage) {
-        live.usage = { ...live.usage, ...info.usage };
-        emit({ type: "session.usage", sessionId: id, usage: live.usage });
-      }
+      commands = commandsOf(await readCustomizations(live.client, live.session));
     } catch (e) {
       if (sessions.get(id) === live)
         emit({
           type: "session.notice",
           sessionId: id,
           notice: {
-            id: "session-info",
+            id: "session-commands",
             severity: "warning",
-            title: "Cannot read Pi session information",
+            title: "Cannot read the session's skills and prompts",
             description: message(e),
           },
         });
+      return;
     }
+    if (sessions.get(id) !== live) return;
+    const key = JSON.stringify(commands);
+    if (live.commands === key) return;
+    live.commands = key;
+    emit({ type: "session.commands", sessionId: id, commands });
   }
   function publishUsage(id: string, live: Live, turnId: string, u: UsageInfo) {
-    live.usage = {
-      ...live.usage,
-      inputTokens: u.inputTokens,
-      outputTokens: u.outputTokens,
-      cachedInputTokens: u.cacheReadTokens,
-    };
-    emit({ type: "session.usage", sessionId: id, turnId, usage: live.usage });
+    emit({
+      type: "session.usage",
+      sessionId: id,
+      turnId,
+      usage: usageOf(u, live.models.find((m) => m.id === live.model)),
+    });
   }
   async function acquire() {
     const c = await dial(url);
@@ -344,11 +333,9 @@ export function connection(
             a.type === ActionType.ChatResponsePart &&
             a.part.kind === "systemNotification"
           )
-            await publishInfo(id, live);
-          if (a.type === ActionType.ChatUsage) {
+            await publishCommands(id, live);
+          if (a.type === ActionType.ChatUsage)
             publishUsage(id, live, a.turnId, a.usage);
-            await publishInfo(id, live);
-          }
           if (live.state.activeTurn) show(live.state.activeTurn);
           if (
             a.type === ActionType.ChatTurnComplete ||
@@ -373,7 +360,6 @@ export function connection(
             });
             live.prompts.delete(a.turnId);
             rendered.clear();
-            await publishInfo(id, live);
           }
         }
         // The connection dropped. Rejoin as the same client while the host keeps our place.
@@ -634,7 +620,6 @@ export function connection(
         steers: new Map(),
         steered: new Map(),
         prompts: new Map(),
-        usage: {},
         permissions: new Map(),
         models: await readModels(c, state?.provider),
         running: new Set(),
@@ -697,7 +682,11 @@ export function connection(
         for (const item of timeline(chat.activeTurn))
           emit({ type: "timeline.item", sessionId: id, item });
       }
-      await publishInfo(id, live);
+      await publishCommands(id, live);
+      // Without replay, the context in use comes from the last turn the host kept.
+      const last = chat.turns.findLast((t) => t.usage);
+      if (input.history !== "replay" && last?.usage)
+        publishUsage(id, live, last.id, last.usage);
       emit({
         type: "session.ready",
         sessionId: id,

@@ -4,7 +4,6 @@ import { AhpClient } from "@microsoft/agent-host-protocol/client";
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 
 export const clientIds = new WeakMap<AhpClient, string>();
-export const supportsSessionInfo = new WeakSet<AhpClient>();
 
 /**
  * Reopens a dropped connection as the same client, so the host keeps its
@@ -39,11 +38,10 @@ export async function dial(url: URL, requestTimeoutMs?: number) {
     client.connect();
     const clientId = randomUUID();
     clientIds.set(client, clientId);
-    const init = await client.initialize({
+    await client.initialize({
       clientId,
       protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
     });
-    if (init._meta?.["pi.sessionInfo"] === 1) supportsSessionInfo.add(client);
     return client;
   } catch (e) {
     await client.shutdown();

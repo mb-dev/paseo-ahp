@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { makeMessage } from "../server/prompt.ts";
 import { timeline } from "../server/timeline.ts";
+import { commandsOf, usageOf } from "../server/session-info.ts";
+import { CustomizationType, type Customization } from "@microsoft/agent-host-protocol";
 import { pendingPermissions } from "../server/permissions.ts";
 import {
   MessageKind,
@@ -107,4 +109,43 @@ test("shows pi's built-in tools in Paseo's views", () => {
     { type: "search", query: "foo in src", toolName: "grep", content: "src/a.ts:1" },
     { type: "plain_text", label: "todo", text: '{"x":1}\nok' },
   ]);
+});
+
+test("lists pi's skills and prompts from the session's customizations", () => {
+  const customizations = [
+    {
+      type: CustomizationType.Directory,
+      children: [
+        { type: CustomizationType.Skill, name: "notes", description: "Take notes" },
+        { type: CustomizationType.Prompt, name: "review", description: "Review", _meta: { argumentHint: "<file>" } },
+        { type: CustomizationType.Prompt, name: "two words", description: "Cannot run" },
+      ],
+    },
+  ] as unknown as Customization[];
+  assert.deepEqual(commandsOf(customizations), [
+    { name: "skill:notes", description: "Take notes", kind: "skill" },
+    { name: "review", description: "Review", kind: "command", argumentHint: "<file>" },
+  ]);
+  assert.deepEqual(commandsOf(undefined), []);
+});
+
+test("counts the context a turn leaves in use the way pi does", () => {
+  const model = { id: "m", label: "M", contextWindowMaxTokens: 200000 };
+  assert.deepEqual(
+    usageOf({ inputTokens: 3, outputTokens: 96, cacheReadTokens: 24654, _meta: { cacheWriteTokens: 352 } }, model),
+    {
+      inputTokens: 3,
+      outputTokens: 96,
+      cachedInputTokens: 24654,
+      contextWindowMaxTokens: 200000,
+      contextWindowUsedTokens: 25105,
+    },
+  );
+  // A host without cache writes undercounts by them, and an unknown model has no window.
+  assert.deepEqual(usageOf({ inputTokens: 10, outputTokens: 5 }, undefined), {
+    inputTokens: 10,
+    outputTokens: 5,
+    cachedInputTokens: undefined,
+    contextWindowUsedTokens: 15,
+  });
 });

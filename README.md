@@ -36,7 +36,7 @@ Paseo gives each session its own MCP tools, such as creating other agents and be
 
 This needs a host that supports AHP client tools. A host without them rejects `session/activeClientSet`, and the session continues without the tools. If the connection to the host drops, the provider reconnects as the same client, so a host with a reconnect grace period keeps the session's tools and any call still running. After a host restart it offers the tools again.
 
-Hosts advertising the Pi session-info extension also provide workspace slash commands and a context measurement from the live Pi session. After compaction Pi can report an unknown token count until it receives another model response. Turn usage is reported separately. [Pi AHP extension proposal](https://github.com/Qusic/pi-ahp/pull/8)
+The composer's context meter adds up each turn's input, cache-read, cache-write and output tokens against the model's context window, as pi does. AHP usage has no field for cache writes; pi-ahp sends them in `_meta.cacheWriteTokens`, and a host without them undercounts by that amount. After compaction the meter shows the last turn's figure until the next model response. Slash commands list pi's skills (`/skill:<name>`) and prompt templates from the session's customizations. Commands that pi extensions register are not listed: AHP has no customization for them.
 
 ## Development
 
@@ -56,7 +56,7 @@ PI_AHP_BIN="$(command -v pi-ahp)" npm test
 
 To exercise Paseo's tools as client tools, set `PI_AHP_CLIENT_TOOLS_BIN` to a Pi AHP executable that supports AHP client tools. Those tests run a scripted model against a small MCP server, and cover a call, a dropped connection during a call, and a host restart. With `PI_AHP_BIN` set to a released host, another test checks that a host without client tools still works.
 
-Set `PI_AHP_EXPECT_DISCOVERY=1` when testing a Pi AHP binary that includes the session-info extension and confirmation support. This also exercises slash-command discovery, execution, and approval with a fixture extension.
+Set `PI_AHP_EXPECT_DISCOVERY=1` when testing a Pi AHP binary with confirmation support. This also runs a fixture extension's command and approves and denies its confirmation.
 
 To load the checkout into Paseo, run `paseo plugin install "$PWD"` after `npm ci`.
 

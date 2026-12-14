@@ -200,14 +200,7 @@ test(
         received.findLast((e) => e.type === "session.config")?.config.model,
         model.id,
       );
-      const commands = received.find((e) => e.type === "session.commands");
       if (process.env.PI_AHP_EXPECT_DISCOVERY) {
-        assert.ok(commands?.commands.some((c) => c.name === "fixture-confirm"));
-        assert.ok(
-          received.some(
-            (e) => e.type === "session.usage" && e.usage.contextWindowMaxTokens,
-          ),
-        );
         if (sessionId === "second") {
           const until = async <T>(find: () => T | undefined) => {
             for (let n = 0; n < 100; n++) {
