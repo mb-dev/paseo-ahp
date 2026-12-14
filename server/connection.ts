@@ -35,7 +35,13 @@ import {
 import { readModels } from "./models.ts";
 import { makeMessage } from "./prompt.ts";
 import { pendingPermissions } from "./permissions.ts";
-import { commandsOf, readCustomizations, usageOf } from "./session-info.ts";
+import {
+  commandsOf,
+  readCustomizations,
+  readSlashCompletions,
+  usageOf,
+  withCompletedCommands,
+} from "./session-info.ts";
 import { timeline } from "./timeline.ts";
 // Wire shape introduced by the optional Paseo rename capability.
 type Rename = {
@@ -141,7 +147,10 @@ export function connection(
   async function publishCommands(id: string, live: Live) {
     let commands;
     try {
-      commands = commandsOf(await readCustomizations(live.client, live.session));
+      commands = withCompletedCommands(
+        commandsOf(await readCustomizations(live.client, live.session)),
+        await readSlashCompletions(live.client, live.channel),
+      );
     } catch (e) {
       if (sessions.get(id) === live)
         emit({
@@ -360,6 +369,8 @@ export function connection(
             });
             live.prompts.delete(a.turnId);
             rendered.clear();
+            // Extension commands exist once pi has started, which a first turn guarantees.
+            await publishCommands(id, live);
           }
         }
         // The connection dropped. Rejoin as the same client while the host keeps our place.

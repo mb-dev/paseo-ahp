@@ -154,6 +154,11 @@ async function setup(t: TestContext, script: string[]) {
   await writeFile(join(agentDir, "extensions", "scripted.ts"), SCRIPTED_MODEL);
   await writeFile(join(agentDir, "script.json"), JSON.stringify(script));
   await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "scripted", defaultModel: "model" }));
+  await mkdir(join(agentDir, "extensions"), { recursive: true });
+  await writeFile(
+    join(agentDir, "extensions", "rename.js"),
+    'export default function (pi) { pi.registerCommand("rename", { description: "Set the session name", handler: async () => {} }); }\n',
+  );
   await mkdir(join(agentDir, "skills", "fixture"), { recursive: true });
   await writeFile(join(agentDir, "skills", "fixture", "SKILL.md"), "---\nname: fixture\ndescription: A fixture skill\n---\nDo nothing.\n");
   return dir;
@@ -229,6 +234,9 @@ test("runs a Paseo MCP tool that pi calls through the AHP host", live, async (t)
   const commands = received.findLast((e) => e.type === "session.commands");
   assert.ok(commands?.type === "session.commands");
   assert.ok(commands.commands.some((c) => c.name === "skill:fixture" && c.kind === "skill"));
+  // A host that completes extension commands after / adds them; one that does not leaves them out.
+  if (process.env.PI_AHP_EXPECT_EXTENSION_COMMANDS)
+    assert.ok(commands.commands.some((c) => c.name === "rename" && c.description === "Set the session name"));
 });
 
 test("shows a steering message once, under Paseo's id", live, async (t) => {
