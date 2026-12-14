@@ -1,42 +1,73 @@
-import type { AhpClient } from "@microsoft/agent-host-protocol/client";
 import type {
   ProviderCommand,
+  ProviderModel,
   ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
-import { supportsSessionInfo } from "./transport.ts";
+import {
+  type Customization,
+  CustomizationType,
+  type SessionState,
+  type UsageInfo,
+} from "@microsoft/agent-host-protocol";
+import type { AhpClient } from "@microsoft/agent-host-protocol/client";
 
-export async function readSessionInfo(client: AhpClient, channel: string) {
-  if (!supportsSessionInfo.has(client)) return;
-  const info: unknown = await client.request(
-    "x-pi/session-info" as never,
-    { channel } as never,
-  );
-  if (
-    !info ||
-    typeof info !== "object" ||
-    !("commands" in info) ||
-    !Array.isArray(info.commands)
-  )
-    throw new Error("Invalid Pi session info");
-  const commands: ProviderCommand[] = info.commands.flatMap((c) =>
-    c && typeof c.name === "string" && typeof c.description === "string"
-      ? [
-          {
-            name: c.name,
-            description: c.description,
-            kind: c.source === "skill" ? "skill" : "command",
-          },
-        ]
-      : [],
-  );
-  let usage: ProviderUsage | undefined;
-  if ("context" in info && info.context && typeof info.context === "object") {
-    const ctx = info.context;
-    if ("contextWindow" in ctx && typeof ctx.contextWindow === "number") {
-      usage = { contextWindowMaxTokens: ctx.contextWindow };
-      if ("tokens" in ctx && typeof ctx.tokens === "number")
-        usage.contextWindowUsedTokens = ctx.tokens;
-    }
+/**
+ * Pi's skills and prompt templates, as the host lists them in the session's
+ * customizations. Pi runs a skill as `/skill:<name>` and a prompt as `/<name>`.
+ */
+export function commandsOf(
+  customizations: readonly Customization[] | undefined,
+): ProviderCommand[] {
+  const commands = new Map<string, ProviderCommand>();
+  for (const child of (customizations ?? []).flatMap((c) => c.children ?? [])) {
+    if (child.type !== CustomizationType.Skill && child.type !== CustomizationType.Prompt)
+      continue;
+    // Pi reads a command up to its first space, so a name with one cannot run.
+    if (/\s/u.test(child.name)) continue;
+    const name = child.type === CustomizationType.Skill ? "skill:" + child.name : child.name;
+    if (commands.has(name)) continue;
+    const hint = child._meta?.argumentHint;
+    commands.set(name, {
+      name,
+      description: child.description ?? "",
+      kind: child.type === CustomizationType.Skill ? "skill" : "command",
+      ...(typeof hint === "string" ? { argumentHint: hint } : {}),
+    });
   }
-  return { commands, usage };
+  return [...commands.values()];
+}
+
+/** Reads the session's customizations from a fresh snapshot of its channel. */
+export async function readCustomizations(client: AhpClient, session: string) {
+  const { result, subscription } = await client.subscribe(session);
+  await subscription.close();
+  return (result.snapshot?.state as SessionState | undefined)?.customizations;
+}
+
+/**
+ * A turn's usage as Paseo shows it, with the context it leaves in use.
+ *
+ * Pi counts a model call's input, cache reads, cache writes and output against
+ * the context window. AHP usage has no slot for cache writes; pi-ahp sends them
+ * in `_meta.cacheWriteTokens`, and a host that does not leaves them out.
+ */
+export function usageOf(
+  u: UsageInfo,
+  model: ProviderModel | undefined,
+): ProviderUsage {
+  const cacheWrite = u._meta?.cacheWriteTokens;
+  const used =
+    (u.inputTokens ?? 0) +
+    (u.cacheReadTokens ?? 0) +
+    (typeof cacheWrite === "number" ? cacheWrite : 0) +
+    (u.outputTokens ?? 0);
+  return {
+    inputTokens: u.inputTokens,
+    outputTokens: u.outputTokens,
+    cachedInputTokens: u.cacheReadTokens,
+    ...(model?.contextWindowMaxTokens
+      ? { contextWindowMaxTokens: model.contextWindowMaxTokens }
+      : {}),
+    ...(used > 0 ? { contextWindowUsedTokens: used } : {}),
+  };
 }
