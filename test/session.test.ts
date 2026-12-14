@@ -81,7 +81,7 @@ test(
         id: "bb123456",
         parentId: "aa123456",
         timestamp,
-        name: "3d-printing",
+        name: "example-project",
       },
     ];
     await writeFile(
@@ -152,7 +152,7 @@ test(
     assert.ok(model, "Expected an advertised model for the fixture credential");
     const rows = await discover();
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].title, "3d-printing");
+    assert.equal(rows[0].title, "example-project");
     assert.ok(JSON.stringify(rows[0].persistence.data).includes(id));
     assert.ok(!JSON.stringify(rows).includes("?token="));
     for (const sessionId of ["first", "second"]) {
@@ -174,7 +174,7 @@ test(
       });
       assert.equal(received.at(-1)?.type, "session.ready");
       assert.equal(received[0].type, "session.opened");
-      assert.equal(received[0].title, "3d-printing");
+      assert.equal(received[0].title, "example-project");
       assert.equal(
         JSON.stringify(received[0].persistence),
         JSON.stringify(rows[0].persistence),
