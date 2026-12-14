@@ -7,6 +7,7 @@ import type {
   ProviderInput,
   ProviderPersistence,
   ProviderSessionSummary,
+  ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import {
   ActionType,
@@ -54,11 +55,16 @@ type Live = {
   seq: number;
   state: ChatState;
   pending?: string;
-  localPrompt?: { turnId: string; clientMessageId: string };
+  /** Paseo's message id for each turn a Paseo prompt or steer started, so Paseo matches the host's copy. */
+  prompts: Map<string, string>;
   model?: string;
   models: ProviderModel[];
   thinking?: string;
   steers: Map<string, { clientMessageId: string; turnId: string }>;
+  /** Steers the host accepted, by pending message id, until pi starts their turn. */
+  steered: Map<string, string>;
+  /** The last usage sent. Paseo replaces usage whole, so each update repeats the rest. */
+  usage: ProviderUsage;
   commands?: string;
   permissions: ReturnType<typeof pendingPermissions>;
   /** The session's MCP tools, when the host accepted them as client tools. */
@@ -147,8 +153,10 @@ export function connection(
           commands: info.commands,
         });
       }
-      if (info.usage)
-        emit({ type: "session.usage", sessionId: id, usage: info.usage });
+      if (info.usage) {
+        live.usage = { ...live.usage, ...info.usage };
+        emit({ type: "session.usage", sessionId: id, usage: live.usage });
+      }
     } catch (e) {
       if (sessions.get(id) === live)
         emit({
@@ -163,17 +171,14 @@ export function connection(
         });
     }
   }
-  function publishUsage(id: string, turnId: string, u: UsageInfo) {
-    emit({
-      type: "session.usage",
-      sessionId: id,
-      turnId,
-      usage: {
-        inputTokens: u.inputTokens,
-        outputTokens: u.outputTokens,
-        cachedInputTokens: u.cacheReadTokens,
-      },
-    });
+  function publishUsage(id: string, live: Live, turnId: string, u: UsageInfo) {
+    live.usage = {
+      ...live.usage,
+      inputTokens: u.inputTokens,
+      outputTokens: u.outputTokens,
+      cachedInputTokens: u.cacheReadTokens,
+    };
+    emit({ type: "session.usage", sessionId: id, turnId, usage: live.usage });
   }
   async function acquire() {
     const c = await dial(url);
@@ -233,9 +238,7 @@ export function connection(
     function show(t: Turn | ActiveTurn) {
       for (const item of timeline(
         t,
-        live.localPrompt?.turnId === t.id
-          ? live.localPrompt.clientMessageId
-          : undefined,
+        live.prompts.get(t.id),
       )) {
         const key = JSON.stringify(item);
         if (rendered.get(item.id) === key) continue;
@@ -264,8 +267,12 @@ export function connection(
                   ? { type: "failed", error: { message: env.rejectionReason } }
                   : { type: "steer", turnId: steer.turnId },
               });
+              if (!env.rejectionReason)
+                live.steered.set(a.id, steer.clientMessageId);
             }
           }
+          if (a.type === ActionType.ChatPendingMessageRemoved)
+            live.steered.delete(a.id);
           if (env.rejectionReason) {
             if (
               a.type === ActionType.ChatInputCompleted ||
@@ -305,6 +312,14 @@ export function connection(
           live.state = chatReducer(live.state, a);
           if (a.type === ActionType.ChatToolCallReady) runClientTools(live);
           if (a.type === ActionType.ChatTurnStarted) {
+            // pi started this turn from a steer of ours: tag it with Paseo's id, or Paseo shows it twice.
+            const steered = a.queuedMessageId
+              ? live.steered.get(a.queuedMessageId)
+              : undefined;
+            if (steered && a.queuedMessageId) {
+              live.steered.delete(a.queuedMessageId);
+              live.prompts.set(a.turnId, steered);
+            }
             if (live.pending !== a.turnId)
               emit({
                 type: "session.turn",
@@ -329,8 +344,10 @@ export function connection(
             a.part.kind === "systemNotification"
           )
             await publishInfo(id, live);
-          if (a.type === ActionType.ChatUsage)
-            publishUsage(id, a.turnId, a.usage);
+          if (a.type === ActionType.ChatUsage) {
+            publishUsage(id, live, a.turnId, a.usage);
+            await publishInfo(id, live);
+          }
           if (live.state.activeTurn) show(live.state.activeTurn);
           if (
             a.type === ActionType.ChatTurnComplete ||
@@ -353,8 +370,7 @@ export function connection(
                 ? { error: { message: a.part.error.message } }
                 : {}),
             });
-            if (live.localPrompt?.turnId === a.turnId)
-              live.localPrompt = undefined;
+            live.prompts.delete(a.turnId);
             rendered.clear();
             await publishInfo(id, live);
           }
@@ -581,6 +597,9 @@ export function connection(
             ? chat.draft.model.config.thinkingLevel
             : undefined),
         steers: new Map(),
+        steered: new Map(),
+        prompts: new Map(),
+        usage: {},
         permissions: new Map(),
         models: await readModels(c, state?.provider),
         running: new Set(),
@@ -613,7 +632,7 @@ export function connection(
       syncPermissions(id, live);
       if (input.history === "replay")
         for (const t of chat.turns) {
-          if (t.usage) publishUsage(id, t.id, t.usage);
+          if (t.usage) publishUsage(id, live, t.id, t.usage);
           for (const item of timeline(t))
             emit({
               type: "timeline.item",
@@ -739,7 +758,7 @@ export function connection(
             message: msg,
           });
           live.pending = turnId;
-          live.localPrompt = { turnId, clientMessageId: p.clientMessageId };
+          live.prompts.set(turnId, p.clientMessageId);
           emit({
             type: "session.prompt_result",
             sessionId: i.sessionId,

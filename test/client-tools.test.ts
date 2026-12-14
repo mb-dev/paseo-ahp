@@ -214,6 +214,51 @@ test("runs a Paseo MCP tool that pi calls through the AHP host", live, async (t)
   await until("turn end", () => received.find((e) => e.type === "session.turn" && e.state === "completed"));
   assert.equal(finalText(received), "result: echo: hi");
   assert.equal(mcp.gate.calls, 1);
+  // Paseo names its own tools from the MCP name and reads their arguments as an object.
+  const call = received.findLast((e) => e.type === "timeline.item" && e.item.type === "tool_call");
+  assert.ok(call?.type === "timeline.item" && call.item.type === "tool_call");
+  assert.equal(call.item.name, "mcp__paseo__echo");
+  assert.deepEqual(call.item.detail, { type: "unknown", input: { text: "hi" }, output: "echo: hi" });
+  // The context window comes from pi's session info, and turn usage does not erase it.
+  const usage = received.findLast((e) => e.type === "session.usage");
+  assert.ok(usage?.type === "session.usage");
+  assert.equal(typeof usage.usage.contextWindowMaxTokens, "number");
+});
+
+test("shows a steering message once, under Paseo's id", live, async (t) => {
+  const dir = await setup(t, ["__echo", "__none"]);
+  const host = await startHost(dir);
+  t.after(() => host.stop());
+  const mcp = await startMcp(t);
+  mcp.gate.hold = true;
+  const c = connection(host.url, ["session.persistence", "prompt.message", "prompt.steer"]);
+  t.after(() => c.close());
+  const { received, until } = collector(c);
+
+  await open(c, dir, mcp, "s1");
+  await until("ready", () => received.find((e) => e.type === "session.ready"));
+  await prompt(c, "s1", "call echo");
+  await until("the tool to be called", () => mcp.gate.calls === 1 || undefined);
+  const steerId = randomUUID();
+  await c.send({
+    type: "session.prompt",
+    sessionId: "s1",
+    prompt: { clientMessageId: steerId, delivery: "steer", input: { type: "message", content: [{ type: "text", text: "and then stop" }] } },
+  });
+  await until("steer accepted", () =>
+    received.find((e) => e.type === "session.prompt_result" && e.clientMessageId === steerId && e.result.type === "steer"),
+  );
+  mcp.gate.hold = false;
+  mcp.release();
+  await until("the steered turn", () =>
+    received.find((e) => e.type === "timeline.item" && e.item.type === "user_message" && e.item.text === "and then stop"),
+  );
+  await until("turn end", () => received.findLast((e) => e.type === "session.turn" && e.state === "completed"));
+  const echoes = received.flatMap((e) =>
+    e.type === "timeline.item" && e.item.type === "user_message" && e.item.text === "and then stop" ? [e.item] : [],
+  );
+  assert.ok(echoes.length > 0);
+  for (const item of echoes) assert.equal(item.clientMessageId, steerId);
 });
 
 test("finishes a running tool call after the AHP connection drops", live, async (t) => {
