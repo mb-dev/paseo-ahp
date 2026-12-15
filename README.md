@@ -36,7 +36,7 @@ Paseo gives each session its own MCP tools, such as creating other agents and be
 
 This needs a host that supports AHP client tools. A host without them rejects `session/activeClientSet`, and the session continues without the tools. If the connection to the host drops, the provider reconnects as the same client, so a host with a reconnect grace period keeps the session's tools and any call still running. After a host restart it offers the tools again.
 
-The composer's context meter adds up each turn's input, cache-read, cache-write and output tokens against the model's context window, as pi does. AHP usage has no field for cache writes; pi-ahp sends them in `_meta.cacheWriteTokens`, and a host without them undercounts by that amount. After compaction the meter shows the last turn's figure until the next model response. Slash commands list pi's skills (`/skill:<name>`) and prompt templates from the session's customizations. Commands that pi extensions register are not listed: AHP has no customization for them.
+The composer's context meter adds each turn's input and output tokens against the model's context window. It needs pi-ahp 0.7.0 or later, where input is the whole prompt including cached tokens; an older host shows only the uncached part. After compaction the meter shows the last turn's figure until the next model response. Slash commands list pi's skills (`/skill:<name>`) and prompt templates from the session's customizations, plus the commands the host offers in `/` completions, such as those pi extensions register.
 
 ## Development
 
