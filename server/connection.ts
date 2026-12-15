@@ -65,6 +65,8 @@ type Live = {
   prompts: Map<string, string>;
   model?: string;
   models: ProviderModel[];
+  /** The AHP provider whose models this session can use, to read them again. */
+  provider?: string;
   thinking?: string;
   steers: Map<string, { clientMessageId: string; turnId: string }>;
   /** Steers the host accepted, by pending message id, until pi starts their turn. */
@@ -633,6 +635,7 @@ export function connection(
         prompts: new Map(),
         permissions: new Map(),
         models: await readModels(c, state?.provider),
+        provider: state?.provider,
         running: new Set(),
       };
       live.tools = await offerTools(id, c, uri, input.config.mcpServers);
@@ -817,6 +820,12 @@ export function connection(
           )
             throw new Error("Unsupported session configuration");
           const nextId = model === undefined ? live.model : model ?? undefined;
+          // The host's models can change after the session opened (pi's models.json is read
+          // again when the host restarts), so read them again before refusing one.
+          if (model && !live.models.some((m) => m.id === model)) {
+            live.models = await readModels(live.client, live.provider);
+            publishModels(i.sessionId, live);
+          }
           const selected = live.models.find((m) => m.id === nextId);
           if (model && (!selected || selected.isSelectable === false))
             throw new Error("The AHP host does not offer the selected model");
