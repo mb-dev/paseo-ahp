@@ -129,19 +129,20 @@ test("lists pi's skills and prompts from the session's customizations", () => {
   assert.deepEqual(commandsOf(undefined), []);
 });
 
-test("counts the context a turn leaves in use the way pi does", () => {
+test("counts the whole prompt and the reply as the context a turn leaves in use", () => {
   const model = { id: "m", label: "M", contextWindowMaxTokens: 200000 };
+  // inputTokens already includes the cached part; adding cacheReadTokens again would count it twice.
   assert.deepEqual(
-    usageOf({ inputTokens: 3, outputTokens: 96, cacheReadTokens: 24654, _meta: { cacheWriteTokens: 352 } }, model),
+    usageOf({ inputTokens: 25009, outputTokens: 96, cacheReadTokens: 24654 }, model),
     {
-      inputTokens: 3,
+      inputTokens: 25009,
       outputTokens: 96,
       cachedInputTokens: 24654,
       contextWindowMaxTokens: 200000,
       contextWindowUsedTokens: 25105,
     },
   );
-  // A host without cache writes undercounts by them, and an unknown model has no window.
+  // An unknown model has no window.
   assert.deepEqual(usageOf({ inputTokens: 10, outputTokens: 5 }, undefined), {
     inputTokens: 10,
     outputTokens: 5,

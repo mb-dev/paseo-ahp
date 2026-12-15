@@ -92,20 +92,15 @@ export async function readCustomizations(client: AhpClient, session: string) {
 /**
  * A turn's usage as Paseo shows it, with the context it leaves in use.
  *
- * Pi counts a model call's input, cache reads, cache writes and output against
- * the context window. AHP usage has no slot for cache writes; pi-ahp sends them
- * in `_meta.cacheWriteTokens`, and a host that does not leaves them out.
+ * AHP's `inputTokens` is the whole prompt, cached part included, and
+ * `cacheReadTokens` is the cached part of it (pi-ahp 0.7.0 and later). The
+ * prompt plus the reply is the context the turn leaves in use.
  */
 export function usageOf(
   u: UsageInfo,
   model: ProviderModel | undefined,
 ): ProviderUsage {
-  const cacheWrite = u._meta?.cacheWriteTokens;
-  const used =
-    (u.inputTokens ?? 0) +
-    (u.cacheReadTokens ?? 0) +
-    (typeof cacheWrite === "number" ? cacheWrite : 0) +
-    (u.outputTokens ?? 0);
+  const used = (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
   return {
     inputTokens: u.inputTokens,
     outputTokens: u.outputTokens,
