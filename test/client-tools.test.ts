@@ -18,6 +18,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { connection } from "../server/connection.ts";
+import { hostUrl } from "./host-url.ts";
 import { ahpResult, offeredName } from "../server/client-tools.ts";
 
 test("maps MCP results to AHP results", () => {
@@ -102,7 +103,7 @@ async function startHost(dir: string, port = 0, bin = process.env.PI_AHP_CLIENT_
     if (address) {
       p.stderr!.resume();
       return {
-        url: new URL(address[1]),
+        url: hostUrl(address[1], join(dir, "host")),
         async stop() {
           if (p.exitCode !== null || p.signalCode !== null) return;
           const done = once(p, "exit");
@@ -237,6 +238,43 @@ test("runs a Paseo MCP tool that pi calls through the AHP host", live, async (t)
   // A host that completes extension commands after / adds them; one that does not leaves them out.
   if (process.env.PI_AHP_EXPECT_EXTENSION_COMMANDS)
     assert.ok(commands.commands.some((c) => c.name === "rename" && c.description === "Set the session name"));
+  // Paseo's compact button needs a `compact` command; a host that runs /compact offers one.
+  if (process.env.PI_AHP_EXPECT_COMPACT)
+    assert.ok(commands.commands.some((c) => c.name === "compact" && c.kind === "command"));
+});
+
+test("compacts on /compact, as Paseo's compact button sends it", { ...live, skip: live.skip || !process.env.PI_AHP_EXPECT_COMPACT }, async (t) => {
+  const dir = await setup(t, ["__echo"]);
+  // A small window to keep, so a short scripted conversation has something to compact.
+  await writeFile(
+    join(dir, "agent", "settings.json"),
+    JSON.stringify({ defaultProvider: "scripted", defaultModel: "model", compaction: { keepRecentTokens: 10 } }),
+  );
+  const host = await startHost(dir);
+  t.after(() => host.stop());
+  const mcp = await startMcp(t);
+  const c = connection(host.url, ["session.persistence", "prompt.message", "prompt.command"]);
+  t.after(() => c.close());
+  const { received, until } = collector(c);
+
+  await open(c, dir, mcp, "s1");
+  await until("ready", () => received.find((e) => e.type === "session.ready"));
+  await prompt(c, "s1", "call echo");
+  await until("first turn", () => received.find((e) => e.type === "session.turn" && e.state === "completed"));
+  received.length = 0;
+
+  await prompt(c, "s1", "/compact");
+  const ended = await until("the compact turn", () =>
+    received.find((e) => e.type === "session.turn" && e.state !== "started"),
+  );
+  assert.equal(ended.type === "session.turn" && ended.state, "completed");
+  // The host compacted rather than prompting: the scripted model answers every prompt
+  // with "result: …" or "no tool …", and the turn holds pi's compaction notice instead.
+  const replies = received.flatMap((e) =>
+    e.type === "timeline.item" && e.item.type === "assistant_message" ? [e.item.text] : [],
+  );
+  assert.ok(!replies.some((text) => /^(result:|no tool)/u.test(text)), JSON.stringify(replies));
+  assert.ok(replies.some((text) => /compact/iu.test(text)), JSON.stringify(replies));
 });
 
 test("shows a steering message once, under Paseo's id", live, async (t) => {
