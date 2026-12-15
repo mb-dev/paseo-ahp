@@ -11,6 +11,7 @@ import {
   type ProviderEvent,
 } from "@getpaseo/plugin/server/provider";
 import { connection } from "../server/connection.ts";
+import { hostUrl } from "./host-url.ts";
 
 test("rejects a handle from a different host before connecting", async () => {
   const c = connection(new URL("ws://127.0.0.1:1"), []);
@@ -117,7 +118,7 @@ test(
       output += chunk;
       const address = output.match(/listening on (ws:\/\/[^\s]+)\s/);
       if (address) {
-        url = new URL(address[1]);
+        url = hostUrl(address[1], join(dir, "host"));
         break;
       }
     }
