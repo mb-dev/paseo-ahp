@@ -417,3 +417,50 @@ test("works without client tools on a host that rejects them", { skip: !process.
   assert.equal(mcp.gate.calls, 0);
   assert.ok(!received.some((e) => e.type === "session.runtime_failed" || e.type === "request.failed"));
 });
+
+test("offers a model the host added after the session opened", live, async (t) => {
+  const dir = await setup(t, ["__echo", "__echo"]);
+  let host = await startHost(dir);
+  const port = Number(host.url.port);
+  t.after(() => host.stop());
+  const mcp = await startMcp(t);
+  const c = connection(host.url, ["session.persistence", "prompt.message"]);
+  t.after(() => c.close());
+  const { received, until } = collector(c);
+
+  await open(c, dir, mcp, "s1");
+  await until("ready", () => received.find((e) => e.type === "session.ready"));
+  // pi saves a session at its first message; a restarted host only knows saved sessions.
+  await prompt(c, "s1", "first");
+  await until("first turn", () => received.find((e) => e.type === "session.turn" && e.state === "completed"));
+  received.length = 0;
+
+  // A model added to pi's models.json appears when the host restarts.
+  await writeFile(
+    join(dir, "agent", "models.json"),
+    JSON.stringify({
+      providers: {
+        added: {
+          baseUrl: "http://127.0.0.1:9/v1",
+          api: "openai-completions",
+          apiKey: "none",
+          models: [{ id: "late", name: "Late", contextWindow: 1000, maxTokens: 100 }],
+        },
+      },
+    }),
+  );
+  await host.stop();
+  host = await startHost(dir, port);
+  await new Promise((r) => setTimeout(r, 1500));
+  await prompt(c, "s1", "after restart");
+  // Only proves the plugin reached the new host; the turn itself may fail on the new model.
+  await until("a turn on the new host", () => received.find((e) => e.type === "session.turn" && e.state !== "started"));
+
+  received.length = 0;
+  await c.send({ type: "session.configure", sessionId: "s1", requestId: "configure", changes: { model: "added/late" } });
+  const done = await until("configure result", () =>
+    received.find((e) => (e.type === "request.completed" || e.type === "request.failed") && e.requestId === "configure"),
+  );
+  assert.equal(done.type, "request.completed", JSON.stringify(done));
+  assert.equal(received.findLast((e) => e.type === "session.config")?.config.model, "added/late");
+});
