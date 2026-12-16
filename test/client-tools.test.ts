@@ -313,6 +313,50 @@ test("shows a steering message once, under Paseo's id", live, async (t) => {
   for (const item of echoes) assert.equal(item.clientMessageId, steerId);
 });
 
+test("queues a prompt sent while a turn runs, and starts it after that turn", live, async (t) => {
+  const dir = await setup(t, ["__echo", "__none"]);
+  const host = await startHost(dir);
+  t.after(() => host.stop());
+  const mcp = await startMcp(t);
+  mcp.gate.hold = true;
+  const c = connection(host.url, ["session.persistence", "prompt.message"]);
+  t.after(() => c.close());
+  const { received, until } = collector(c);
+
+  await open(c, dir, mcp, "s1");
+  await until("ready", () => received.find((e) => e.type === "session.ready"));
+  await prompt(c, "s1", "call echo");
+  await until("the tool to be called", () => mcp.gate.calls === 1 || undefined);
+  // As after a daemon restart: Paseo thinks the agent is idle and sends a normal prompt.
+  const nextId = randomUUID();
+  await c.send({
+    type: "session.prompt",
+    sessionId: "s1",
+    prompt: { clientMessageId: nextId, delivery: "auto", input: { type: "message", content: [{ type: "text", text: "next" }] } },
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(
+    !received.some((e) => e.type === "session.prompt_result" && e.clientMessageId === nextId),
+    "the queued prompt is answered only when its turn starts",
+  );
+  mcp.gate.hold = false;
+  mcp.release();
+  const started = await until("the queued turn", () =>
+    received.find((e) => e.type === "session.prompt_result" && e.clientMessageId === nextId),
+  );
+  assert.equal(started.type === "session.prompt_result" && started.result.type, "turn");
+  const turnId = started.type === "session.prompt_result" && started.result.type === "turn" ? started.result.turnId : "";
+  await until("the queued turn to end", () =>
+    received.find((e) => e.type === "session.turn" && e.turnId === turnId && e.state !== "started"),
+  );
+  const echoes = received.flatMap((e) =>
+    e.type === "timeline.item" && e.item.type === "user_message" && e.item.text === "next" ? [e.item] : [],
+  );
+  assert.ok(echoes.length > 0);
+  for (const item of echoes) assert.equal(item.clientMessageId, nextId);
+  assert.equal(received.filter((e) => e.type === "session.turn" && e.state === "failed").length, 0);
+});
+
 test("finishes a running tool call after the AHP connection drops", live, async (t) => {
   const dir = await setup(t, ["__echo"]);
   const host = await startHost(dir);

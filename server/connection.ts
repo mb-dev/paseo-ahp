@@ -72,6 +72,11 @@ type Live = {
   steers: Map<string, { clientMessageId: string; turnId: string }>;
   /** Steers the host accepted, by pending message id, until pi starts their turn. */
   steered: Map<string, string>;
+  /**
+   * Prompts queued behind a running turn, by pending message id, to Paseo's message id.
+   * Each is answered when the host starts its turn, or fails if the host drops it.
+   */
+  queued: Map<string, string>;
   commands?: string;
   permissions: ReturnType<typeof pendingPermissions>;
   /** The session's MCP tools, when the host accepted them as client tools. */
@@ -127,6 +132,18 @@ export function connection(
         thinkingOptions:
           live.models.find((m) => m.id === live.model)?.thinkingOptions ?? [],
       },
+    });
+  }
+  /** Ends a queued prompt Paseo is still waiting on, as failed. */
+  function failQueued(id: string, live: Live, pendingId: string, message: string) {
+    const clientMessageId = live.queued.get(pendingId);
+    if (!clientMessageId) return;
+    live.queued.delete(pendingId);
+    emit({
+      type: "session.prompt_result",
+      sessionId: id,
+      clientMessageId,
+      result: { type: "failed", error: { message } },
     });
   }
   function syncPermissions(id: string, live: Live) {
@@ -273,8 +290,12 @@ export function connection(
                 live.steered.set(a.id, steer.clientMessageId);
             }
           }
-          if (a.type === ActionType.ChatPendingMessageRemoved)
+          if (a.type === ActionType.ChatPendingMessageSet && env.rejectionReason)
+            failQueued(id, live, a.id, env.rejectionReason);
+          if (a.type === ActionType.ChatPendingMessageRemoved) {
             live.steered.delete(a.id);
+            failQueued(id, live, a.id, "The host dropped the queued message");
+          }
           if (env.rejectionReason) {
             if (
               a.type === ActionType.ChatInputCompleted ||
@@ -321,6 +342,20 @@ export function connection(
             if (steered && a.queuedMessageId) {
               live.steered.delete(a.queuedMessageId);
               live.prompts.set(a.turnId, steered);
+            }
+            // The host started a prompt we queued behind the turn before it: that is its answer.
+            const queued = a.queuedMessageId
+              ? live.queued.get(a.queuedMessageId)
+              : undefined;
+            if (queued && a.queuedMessageId) {
+              live.queued.delete(a.queuedMessageId);
+              live.prompts.set(a.turnId, queued);
+              emit({
+                type: "session.prompt_result",
+                sessionId: id,
+                clientMessageId: queued,
+                result: { type: "turn", turnId: a.turnId },
+              });
             }
             if (live.pending !== a.turnId)
               emit({
@@ -419,6 +454,8 @@ export function connection(
       }
     } finally {
       if (sessions.get(id) === live) {
+        for (const pendingId of live.queued.keys())
+          failQueued(id, live, pendingId, "Disconnected before the queued message started");
         for (const steer of live.steers.values())
           emit({
             type: "session.prompt_result",
@@ -636,6 +673,7 @@ export function connection(
             : undefined),
         steers: new Map(),
         steered: new Map(),
+        queued: new Map(),
         prompts: new Map(),
         permissions: new Map(),
         models: await readModels(c, state?.provider),
@@ -791,7 +829,19 @@ export function connection(
             });
             return;
           }
-          if (active) throw new Error("The host already has an active turn");
+          if (active) {
+            // A turn is already running, for example one the daemon lost track of across a
+            // restart. Queue the prompt on the host, which starts it when that turn ends.
+            const pendingId = randomUUID();
+            live.queued.set(pendingId, p.clientMessageId);
+            live.client.dispatch(live.channel, {
+              type: ActionType.ChatPendingMessageSet,
+              kind: PendingMessageKind.Queued,
+              id: pendingId,
+              message: msg,
+            });
+            return;
+          }
           const turnId = randomUUID();
           live.client.dispatch(live.channel, {
             type: ActionType.ChatTurnStarted,
