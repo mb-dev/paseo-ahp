@@ -25,6 +25,7 @@ import {
   type Subscription,
 } from "@microsoft/agent-host-protocol/client";
 import { readSession } from "./title.ts";
+import { createSessionConfig } from "./session-placement.ts";
 import { clientIds, dial, redial } from "./transport.ts";
 import {
   type ClientTools,
@@ -583,11 +584,14 @@ export function connection(
       : "ahp-session:/" + randomUUID();
     const c = await acquire();
     try {
-      if (!input.persistence)
+      if (!input.persistence) {
+        const config = createSessionConfig(input.config);
         await c.request("createSession", {
           channel: uri,
           workingDirectories: [pathToFileURL(input.config.cwd).href],
+          ...(config ? { config } : {}),
         });
+      }
       const title = input.persistence ? undefined : input.config.title?.trim();
       let titleError: string | undefined;
       const state = await readSession(c, uri, title, (error) => {
