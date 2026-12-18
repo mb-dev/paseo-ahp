@@ -111,6 +111,49 @@ test("shows pi's built-in tools in Paseo's views", () => {
   ]);
 });
 
+test("shows the Antigravity agent's tools in Paseo's views", () => {
+  const call = (kind: string, title: string, text?: string) => ({
+    kind: "toolCall",
+    id: title,
+    toolCall: {
+      status: "completed",
+      toolCallId: title,
+      toolName: "antigravity_tool",
+      displayName: "antigravity_tool",
+      invocationMessage: "",
+      toolInput: JSON.stringify({ kind, title }, null, 2),
+      success: true,
+      pastTenseMessage: "",
+      ...(text === undefined ? {} : { content: [{ type: "text", text }] }),
+    },
+  });
+  const turn = {
+    id: "t",
+    message: { text: "go" },
+    responseParts: [
+      call("execute", "git status -sb", "Command exited with code 0.\n\nCommand output:\n## main"),
+      call("execute", "false", "Command exited with code 1."),
+      call("read", "File src/a.ts", "Showing lines 1-2 of 2\n1: const a = 1;"),
+      call("edit", "File docs/b.md", "Edited /w/docs/b.md"),
+      call("search", '"pi \\"ahp\\"" on Web', "results"),
+      call("search", "TODO in src"),
+      call("think", "Planning the change"),
+      call("fetch", ""),
+    ],
+  } as unknown as Parameters<typeof timeline>[0];
+  const details = timeline(turn).flatMap((i) => (i.type === "tool_call" ? [i.detail] : []));
+  assert.deepEqual(details, [
+    { type: "shell", command: "git status -sb", exitCode: 0, output: "## main" },
+    { type: "shell", command: "false", exitCode: 1 },
+    { type: "read", filePath: "src/a.ts", content: "Showing lines 1-2 of 2\n1: const a = 1;" },
+    { type: "edit", filePath: "docs/b.md" },
+    { type: "search", query: 'pi "ahp"', toolName: "web_search", content: "results" },
+    { type: "search", query: "TODO in src", toolName: "search" },
+    { type: "plain_text", label: "Planning the change", icon: "brain" },
+    { type: "plain_text", label: "fetch", icon: "search" },
+  ]);
+});
+
 test("lists pi's skills and prompts from the session's customizations", () => {
   const customizations = [
     {
