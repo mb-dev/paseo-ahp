@@ -97,6 +97,10 @@ function toolDetail(
   structured: Record<string, unknown> | undefined,
 ): ProviderToolCallDetail {
   const subject = typeof input === "string" ? input : undefined;
+  if (t.toolName === ANTIGRAVITY_TOOL) {
+    const call = antigravityCall(subject);
+    if (call) return antigravityDetail(call, output);
+  }
   if (t.contributor)
     return {
       type: "unknown",
@@ -145,4 +149,86 @@ function parseJson(text: string | undefined): JsonValue | undefined {
   } catch {
     return text;
   }
+}
+
+/**
+ * The Antigravity provider for pi (pi-antigravity-cli-acp) runs its agent's tools
+ * itself and shows each call in pi as one mirror tool, `antigravity_tool`, with the
+ * agent's own `kind` and `title` as arguments. pi-ahp passes those through as JSON.
+ */
+const ANTIGRAVITY_TOOL = "antigravity_tool";
+
+interface AntigravityCall {
+  kind: string;
+  title: string;
+}
+
+function antigravityCall(input: string | undefined): AntigravityCall | undefined {
+  const args = parseJson(input);
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const { kind, title } = args as Record<string, unknown>;
+  return typeof kind === "string" && typeof title === "string"
+    ? { kind, title }
+    : undefined;
+}
+
+/** Antigravity titles a file call `File <path>`. */
+function filePath(title: string): string {
+  return title.replace(/^File /u, "");
+}
+
+/** Antigravity titles a web search `"<query>" on Web`, the query as a JSON string. */
+function webQuery(title: string): string | undefined {
+  const quoted = /^(".*") on Web$/su.exec(title)?.[1];
+  const query = quoted ? parseJson(quoted) : undefined;
+  return typeof query === "string" ? query : undefined;
+}
+
+/** A command's result starts `Command exited with code N.` before its output. */
+function commandResult(output: string | undefined) {
+  const match = /^Command exited with code (-?\d+)\.\n*(?:Command output:\n)?/u.exec(
+    output ?? "",
+  );
+  if (!match) return { output };
+  const rest = (output ?? "").slice(match[0].length);
+  return { exitCode: Number(match[1]), ...(rest ? { output: rest } : {}) };
+}
+
+const ANTIGRAVITY_ICONS: Record<
+  string,
+  Extract<ProviderToolCallDetail, { type: "plain_text" }>["icon"]
+> = {
+  think: "brain",
+  fetch: "search",
+  delete: "pencil",
+  move: "pencil",
+};
+
+function antigravityDetail(
+  call: AntigravityCall,
+  output: string | undefined,
+): ProviderToolCallDetail {
+  const { kind, title } = call;
+  const content = output ? { content: output } : {};
+  switch (kind) {
+    case "execute":
+      return { type: "shell", command: title, ...commandResult(output) };
+    case "read":
+      return { type: "read", filePath: filePath(title), ...content };
+    case "edit":
+      // Its result reads `Edited <path>`; the diff stays in pi's tool details.
+      return { type: "edit", filePath: filePath(title) };
+    case "search": {
+      const query = webQuery(title);
+      return query === undefined
+        ? { type: "search", query: title, toolName: "search", ...content }
+        : { type: "search", query, toolName: "web_search", ...content };
+    }
+  }
+  return {
+    type: "plain_text",
+    label: title || kind,
+    ...(output ? { text: output } : {}),
+    icon: ANTIGRAVITY_ICONS[kind] ?? "wrench",
+  };
 }
