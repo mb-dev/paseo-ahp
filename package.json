@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@microsoft/agent-host-protocol": "1.1.0",
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.3"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.19.2",
